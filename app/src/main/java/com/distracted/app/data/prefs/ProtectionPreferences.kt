@@ -31,6 +31,9 @@ class ProtectionPreferences(private val context: Context) {
         val PIN_HASH = stringPreferencesKey("pin_hash")
         val PIN_SALT = stringPreferencesKey("pin_salt")
         val TAMPER_GUARD = booleanPreferencesKey("tamper_guard_enabled")
+        val STRICT_MODE = booleanPreferencesKey("strict_mode_enabled")
+        val CUSTOM_BLOCK_MESSAGE = stringPreferencesKey("custom_block_message")
+        val CUSTOM_BLOCK_PHOTO_PATH = stringPreferencesKey("custom_block_photo_path")
         val FAILED_ATTEMPTS = intPreferencesKey("failed_pin_attempts")
         val LOCKOUT_UNTIL = longPreferencesKey("pin_lockout_until")
         val PARTNER_UNLOCK_UNTIL = longPreferencesKey("partner_unlock_until")
@@ -47,7 +50,10 @@ class ProtectionPreferences(private val context: Context) {
             partnerName = prefs[Keys.PARTNER_NAME] ?: "Accountability Partner",
             pinHash = prefs[Keys.PIN_HASH],
             pinSalt = prefs[Keys.PIN_SALT],
-            tamperGuardEnabled = prefs[Keys.TAMPER_GUARD] ?: false,
+            tamperGuardEnabled = prefs[Keys.TAMPER_GUARD] ?: true,
+            strictModeEnabled = prefs[Keys.STRICT_MODE] ?: false,
+            customBlockMessage = prefs[Keys.CUSTOM_BLOCK_MESSAGE] ?: "",
+            customBlockPhotoPath = prefs[Keys.CUSTOM_BLOCK_PHOTO_PATH],
             failedPinAttempts = prefs[Keys.FAILED_ATTEMPTS] ?: 0,
             pinLockoutUntilMillis = prefs[Keys.LOCKOUT_UNTIL] ?: 0L,
             partnerUnlockUntilMillis = prefs[Keys.PARTNER_UNLOCK_UNTIL] ?: 0L
@@ -63,7 +69,14 @@ class ProtectionPreferences(private val context: Context) {
             prefs[Keys.PARTNER_NAME] = config.partnerName.ifBlank { "Accountability Partner" }
             if (config.pinHash != null) prefs[Keys.PIN_HASH] = config.pinHash else prefs.remove(Keys.PIN_HASH)
             if (config.pinSalt != null) prefs[Keys.PIN_SALT] = config.pinSalt else prefs.remove(Keys.PIN_SALT)
-            prefs[Keys.TAMPER_GUARD] = config.tamperGuardEnabled
+            prefs[Keys.TAMPER_GUARD] = config.tamperGuardEnabled || config.strictModeEnabled
+            prefs[Keys.STRICT_MODE] = config.strictModeEnabled
+            prefs[Keys.CUSTOM_BLOCK_MESSAGE] = config.customBlockMessage
+            if (!config.customBlockPhotoPath.isNullOrBlank()) {
+                prefs[Keys.CUSTOM_BLOCK_PHOTO_PATH] = config.customBlockPhotoPath
+            } else {
+                prefs.remove(Keys.CUSTOM_BLOCK_PHOTO_PATH)
+            }
             prefs[Keys.FAILED_ATTEMPTS] = config.failedPinAttempts
             prefs[Keys.LOCKOUT_UNTIL] = config.pinLockoutUntilMillis
             prefs[Keys.PARTNER_UNLOCK_UNTIL] = config.partnerUnlockUntilMillis

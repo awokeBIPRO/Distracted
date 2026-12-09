@@ -1,5 +1,9 @@
 package com.distracted.app.ui.components
 
+import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -15,6 +19,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Shield
@@ -39,6 +44,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -53,6 +60,7 @@ import com.distracted.app.ui.theme.ShieldRed
 import com.distracted.app.ui.theme.SlateSurfaceElevated
 import com.distracted.app.ui.theme.TextSecondary
 import com.distracted.app.ui.theme.WarnAmber
+import java.io.File
 
 @Composable
 fun AppIconBadge(
@@ -93,6 +101,43 @@ fun AppIconBadge(
 }
 
 @Composable
+fun LocalPhotoPreview(
+    filePath: String?,
+    previewUri: Uri? = null,
+    height: Dp = 150.dp
+) {
+    val context = LocalContext.current
+    val bitmap = remember(filePath, previewUri) {
+        when {
+            previewUri != null -> runCatching {
+                context.contentResolver.openInputStream(previewUri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream)?.asImageBitmap()
+                }
+            }.getOrNull()
+
+            !filePath.isNullOrBlank() -> runCatching {
+                val file = File(filePath)
+                if (file.exists()) BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap() else null
+            }.getOrNull()
+
+            else -> null
+        }
+    }
+
+    if (bitmap != null) {
+        Image(
+            bitmap = bitmap,
+            contentDescription = "Block screen photo preview",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(height)
+                .clip(RoundedCornerShape(14.dp))
+        )
+    }
+}
+
+@Composable
 fun StatusPill(
     text: String,
     containerColor: Color,
@@ -112,9 +157,112 @@ fun StatusPill(
     }
 }
 
+@Composable
+fun BlockScreenEditorDialog(
+    currentMessage: String,
+    currentPhotoPath: String?,
+    partnerName: String,
+    onSave: (message: String, pickedUri: Uri?, clearPhoto: Boolean) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var message by remember { mutableStateOf(currentMessage) }
+    var pickedUri by remember { mutableStateOf<Uri?>(null) }
+    var clearPhoto by remember { mutableStateOf(false) }
+
+    val imagePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            pickedUri = uri
+            clearPhoto = false
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = "Lock Screen Message & Photo",
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = "Have $partnerName choose the message and photo shown every time a blocked app is opened. Once saved, you cannot alter it without authorization.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary
+                )
+
+                val effectivePath = if (clearPhoto) null else currentPhotoPath
+                if (pickedUri != null || !effectivePath.isNullOrBlank()) {
+                    LocalPhotoPreview(
+                        filePath = effectivePath,
+                        previewUri = pickedUri,
+                        height = 140.dp
+                    )
+                }
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    OutlinedButton(
+                        onClick = { imagePickerLauncher.launch("image/*") },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Image,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.size(6.dp))
+                        Text(if (pickedUri != null || !effectivePath.isNullOrBlank()) "Change Photo" else "Choose Photo")
+                    }
+                    if (pickedUri != null || !effectivePath.isNullOrBlank()) {
+                        TextButton(
+                            onClick = {
+                                pickedUri = null
+                                clearPhoto = true
+                            }
+                        ) {
+                            Text("Remove", color = ShieldRed)
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = message,
+                    onValueChange = { if (it.length <= 240) message = it },
+                    label = { Text("Block Screen Message") },
+                    placeholder = { Text("e.g. Put the phone down. You asked me to lock this.") },
+                    minLines = 3,
+                    maxLines = 5,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onSave(message, pickedUri, clearPhoto)
+                    onDismiss()
+                }
+            ) {
+                Text("Save & Lock")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
 /**
  * Friction modal displayed whenever the user attempts to weaken, disable, or delete
- * an active rule or protection setting.
+ * an active rule, protection setting, or partner-locked block screen.
  */
 @Composable
 fun ProtectionGateDialog(
@@ -145,7 +293,7 @@ fun ProtectionGateDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
-                    text = "This action weakens your protection:",
+                    text = "This action weakens or modifies locked protection:",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary
                 )
@@ -326,7 +474,7 @@ fun PartnerSessionUnlockDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Enter $partnerName's PIN to temporarily unlock rule edits and protected Android settings for 5 minutes.",
+                    text = "Enter $partnerName's PIN to temporarily unlock rule edits, block screen customization, and protected Android settings for 5 minutes.",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary
                 )

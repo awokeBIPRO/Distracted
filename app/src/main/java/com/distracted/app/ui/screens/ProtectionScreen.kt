@@ -1,5 +1,6 @@
 package com.distracted.app.ui.screens
 
+import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -16,6 +17,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.GppGood
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Security
@@ -27,6 +30,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -42,6 +46,8 @@ import androidx.compose.ui.unit.dp
 import com.distracted.app.data.model.ProtectionMode
 import com.distracted.app.system.PermissionChecker
 import com.distracted.app.ui.MainUiState
+import com.distracted.app.ui.components.BlockScreenEditorDialog
+import com.distracted.app.ui.components.LocalPhotoPreview
 import com.distracted.app.ui.components.PartnerSessionUnlockDialog
 import com.distracted.app.ui.components.SetupPartnerPinDialog
 import com.distracted.app.ui.components.StatusPill
@@ -52,6 +58,7 @@ import com.distracted.app.ui.theme.ShieldRed
 import com.distracted.app.ui.theme.ShieldRedContainer
 import com.distracted.app.ui.theme.SlateOutline
 import com.distracted.app.ui.theme.SlateSurface
+import com.distracted.app.ui.theme.SlateSurfaceElevated
 import com.distracted.app.ui.theme.TextSecondary
 import com.distracted.app.ui.theme.WarnAmber
 import com.distracted.app.ui.theme.WarnAmberContainer
@@ -61,6 +68,8 @@ import com.distracted.app.ui.theme.WarnAmberContainer
 fun ProtectionScreen(
     state: MainUiState,
     permissionChecker: PermissionChecker,
+    onToggleStrictMode: (Boolean) -> Unit,
+    onUpdateBlockScreen: (message: String, pickedUri: Uri?, clearPhoto: Boolean) -> Unit,
     onSelectMode: (ProtectionMode) -> Unit,
     onSelectCooldownHours: (Int) -> Unit,
     onSetPartnerPin: (partnerName: String, pin: String) -> Unit,
@@ -72,6 +81,7 @@ fun ProtectionScreen(
 ) {
     var showSetupPinDialog by remember { mutableStateOf(false) }
     var showPartnerUnlockDialog by remember { mutableStateOf(false) }
+    var showBlockScreenEditor by remember { mutableStateOf(false) }
     val config = state.protectionConfig
 
     LazyColumn(
@@ -91,6 +101,135 @@ fun ProtectionScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary
                 )
+            }
+        }
+
+        // Strict Mode Card (Survives reboots + locks Force-Stop Tamper Guard ON)
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = SlateSurface),
+                border = BorderStroke(
+                    1.dp,
+                    if (config.strictModeEnabled) ShieldRed.copy(alpha = 0.7f) else SlateOutline
+                ),
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.GppGood,
+                        contentDescription = null,
+                        tint = if (config.strictModeEnabled) ShieldRed else TextSecondary
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Strict Mode",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            if (config.strictModeEnabled) {
+                                StatusPill(
+                                    text = "ARMED",
+                                    containerColor = ShieldRedContainer,
+                                    contentColor = Color(0xFFFCA5A5)
+                                )
+                            }
+                        }
+                        Text(
+                            text = "Survives reboots and app kills, keeps Force-Stop Tamper Guard locked ON, and persists today's usage floor to disk. Disabling requires authorization.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary
+                        )
+                    }
+                    Switch(
+                        checked = config.strictModeEnabled,
+                        onCheckedChange = onToggleStrictMode
+                    )
+                }
+            }
+        }
+
+        // Partner-Locked Block Screen Customization (Photo + Message)
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = SlateSurface),
+                border = BorderStroke(1.dp, SlateOutline),
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.Image, contentDescription = null, tint = FocusIndigo)
+                            Text(
+                                text = "Lock Screen Message & Photo",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        StatusPill(
+                            text = if (config.hasCustomBlockScreen) "LOCKED" else "DEFAULT",
+                            containerColor = if (config.hasCustomBlockScreen) ShieldRedContainer else WarnAmberContainer,
+                            contentColor = if (config.hasCustomBlockScreen) Color(0xFFFCA5A5) else WarnAmber
+                        )
+                    }
+
+                    Text(
+                        text = "Shown full-screen whenever a blocked app is opened, with only an \"I accept I failed today\" button. Once set by ${config.partnerName}, changing it requires authorization.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+
+                    if (!config.customBlockPhotoPath.isNullOrBlank()) {
+                        LocalPhotoPreview(
+                            filePath = config.customBlockPhotoPath,
+                            height = 140.dp
+                        )
+                    }
+
+                    Surface(
+                        color = SlateSurfaceElevated,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = config.customBlockMessage.ifBlank {
+                                "\"Past-you set this lock while clear-headed. Put the phone down.\""
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+
+                    Button(
+                        onClick = { showBlockScreenEditor = true },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            if (config.hasCustomBlockScreen) "Edit Message & Photo (Protected)"
+                            else "Set Partner Message & Photo"
+                        )
+                    }
+                }
             }
         }
 
@@ -288,18 +427,18 @@ fun ProtectionScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Settings Tamper Guard",
+                                text = "Force-Stop & Settings Tamper Guard",
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
-                                text = "Blocks Distracted's App Info (Force Stop / Uninstall), Accessibility toggle, and Android Date & Time settings while locked.",
+                                text = "Immediately ejects you out of Distracted's App Info (Force Stop / Uninstall), Accessibility toggle, and Android Date & Time settings while locked.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextSecondary
                             )
                         }
                         Switch(
-                            checked = config.tamperGuardEnabled,
+                            checked = config.effectiveTamperGuardEnabled,
                             onCheckedChange = onToggleTamperGuard
                         )
                     }
@@ -316,12 +455,12 @@ fun ProtectionScreen(
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Uninstall Shield (Device Admin)",
+                                text = "Uninstall & Force-Stop Shield (Device Admin)",
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
-                                text = "Prevents uninstalling Distracted directly from the launcher or Play Store.",
+                                text = "Hardens Distracted against impulsive uninstall and Force Stop directly in Android OS settings.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextSecondary
                             )
@@ -358,6 +497,16 @@ fun ProtectionScreen(
                 )
             }
         }
+    }
+
+    if (showBlockScreenEditor) {
+        BlockScreenEditorDialog(
+            currentMessage = config.customBlockMessage,
+            currentPhotoPath = config.customBlockPhotoPath,
+            partnerName = config.partnerName,
+            onSave = onUpdateBlockScreen,
+            onDismiss = { showBlockScreenEditor = false }
+        )
     }
 
     if (showSetupPinDialog) {

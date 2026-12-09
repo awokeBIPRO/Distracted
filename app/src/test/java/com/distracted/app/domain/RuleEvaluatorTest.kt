@@ -115,4 +115,44 @@ class RuleEvaluatorTest {
         val decision = RuleEvaluator.evaluate(instagram, 60 * 60_000L, listOf(rule), time(7, 14, 0))
         assertEquals(BlockDecision.Allowed, decision)
     }
+
+    @Test
+    fun `millisUntilNextBlock computes exact deadline to the second for limit and schedule`() {
+        val limitRule = BlockRule(
+            id = 10L,
+            name = "IG 30m",
+            packages = listOf(instagram),
+            ruleType = RuleType.DAILY_LIMIT,
+            dailyLimitMinutes = 30
+        )
+        val scheduleRule = BlockRule(
+            id = 11L,
+            name = "Night Curfew",
+            packages = listOf(instagram),
+            ruleType = RuleType.SCHEDULE,
+            startMinuteOfDay = 23 * 60, // 11:00 PM
+            endMinuteOfDay = 7 * 60,
+            activeDayValues = BlockRule.ALL_DAYS
+        )
+
+        // At 22:59:15 with 20m used (10m limit remaining), schedule starts in 45s -> exact 45,000ms
+        val now = ZonedDateTime.of(2026, 12, 7, 22, 59, 15, 0, zone)
+        val nextBlock = RuleEvaluator.millisUntilNextBlock(
+            packageName = instagram,
+            usedMillisToday = 20 * 60_000L,
+            rules = listOf(limitRule, scheduleRule),
+            now = now
+        )
+        assertEquals(45_000L, nextBlock)
+
+        // At 15:00:00 with 29m 48s used -> limit expires in exact 12,000ms
+        val afternoon = ZonedDateTime.of(2026, 12, 7, 15, 0, 0, 0, zone)
+        val limitDeadline = RuleEvaluator.millisUntilNextBlock(
+            packageName = instagram,
+            usedMillisToday = 29 * 60_000L + 48_000L,
+            rules = listOf(limitRule, scheduleRule),
+            now = afternoon
+        )
+        assertEquals(12_000L, limitDeadline)
+    }
 }

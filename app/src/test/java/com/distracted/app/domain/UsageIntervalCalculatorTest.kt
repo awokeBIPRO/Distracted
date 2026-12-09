@@ -70,4 +70,40 @@ class UsageIntervalCalculatorTest {
         )
         assertEquals(null, screenOff[ig])
     }
+
+    @Test
+    fun `incremental accumulator matches full day calculation across multiple delta batches`() {
+        val dayStart = 1_000_000L
+        val batch1 = listOf(
+            RawUsageEvent(ig, EventType.FOREGROUND_START, dayStart + 10_000L),
+            RawUsageEvent(ig, EventType.FOREGROUND_END, dayStart + 70_000L)
+        )
+        val batch2 = listOf(
+            RawUsageEvent(ig, EventType.FOREGROUND_START, dayStart + 100_000L),
+            RawUsageEvent(yt, EventType.FOREGROUND_START, dayStart + 165_000L)
+        )
+        val batch3 = listOf(
+            RawUsageEvent("", EventType.SCREEN_OFF_OR_LOCKED, dayStart + 200_000L),
+            RawUsageEvent(ig, EventType.FOREGROUND_START, dayStart + 250_000L)
+        )
+
+        val now = dayStart + 300_000L
+        val acc = IncrementalUsageAccumulator(dayStart)
+        acc.ingest(batch1, dayStart + 80_000L)
+        acc.ingest(batch2, dayStart + 180_000L)
+        acc.ingest(batch3, now)
+
+        val incremental = acc.snapshotTotals(nowMillis = now, isScreenInteractive = true)
+        val full = UsageIntervalCalculator.calculateDailyUsage(
+            events = batch1 + batch2 + batch3,
+            dayStartMillis = dayStart,
+            nowMillis = now,
+            isScreenInteractive = true
+        )
+
+        assertEquals(full, incremental)
+        // IG: 60s + 65s + 50s open = 175s; YT: 35s
+        assertEquals(175_000L, incremental[ig])
+        assertEquals(35_000L, incremental[yt])
+    }
 }

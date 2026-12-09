@@ -16,27 +16,18 @@ object RuleChangeClassifier {
      * Returns true if replacing [oldRule] with [newRule] makes enforcement weaker in any way.
      */
     fun isRuleWeakening(oldRule: BlockRule, newRule: BlockRule): Boolean {
-        // An already-disabled rule cannot be made weaker.
         if (!oldRule.enabled) return false
-
-        // Disabling an active rule is always weaker.
         if (!newRule.enabled) return true
-
-        // Changing rule type replaces the old constraint with an incomparable one -> treat as weaker.
         if (oldRule.ruleType != newRule.ruleType) return true
-
-        // Removing any previously covered app weakens protection.
         if (!newRule.packages.containsAll(oldRule.packages)) return true
 
         return when (oldRule.ruleType) {
             RuleType.DAILY_LIMIT -> {
-                // Removing any active day or increasing the daily allowance weakens the rule.
                 !newRule.activeDayValues.containsAll(oldRule.activeDayValues) ||
                     newRule.dailyLimitMinutes > oldRule.dailyLimitMinutes
             }
 
             RuleType.SCHEDULE -> {
-                // Every minute-of-week previously blocked must remain blocked in the new rule.
                 val oldMask = RuleEvaluator.buildWeeklyCoverageMask(oldRule)
                 val newMask = RuleEvaluator.buildWeeklyCoverageMask(newRule)
                 for (i in oldMask.indices) {
@@ -53,7 +44,8 @@ object RuleChangeClassifier {
     fun isRuleDeletionWeakening(rule: BlockRule): Boolean = rule.enabled
 
     /**
-     * Returns true if transitioning from [oldConfig] to [newConfig] weakens self-protection.
+     * Returns true if transitioning from [oldConfig] to [newConfig] weakens self-protection
+     * or modifies partner-locked block screen content / PIN.
      */
     fun isProtectionWeakening(
         oldConfig: ProtectionConfig,
@@ -62,16 +54,28 @@ object RuleChangeClassifier {
         // Moving to a lower-strictness protection mode weakens protection.
         if (newConfig.mode.strictnessRank < oldConfig.mode.strictnessRank) return true
 
+        // Turning off Strict Mode always weakens protection.
+        if (oldConfig.strictModeEnabled && !newConfig.strictModeEnabled) return true
+
         // Shortening cooldown duration when cooldown is active weakens protection.
         val cooldownActiveBefore = oldConfig.mode == ProtectionMode.COOLDOWN ||
             oldConfig.mode == ProtectionMode.PIN_OR_COOLDOWN
         if (cooldownActiveBefore && newConfig.cooldownHours < oldConfig.cooldownHours) return true
 
         // Turning off Settings Tamper Guard weakens protection.
-        if (oldConfig.tamperGuardEnabled && !newConfig.tamperGuardEnabled) return true
+        if (oldConfig.effectiveTamperGuardEnabled && !newConfig.effectiveTamperGuardEnabled) return true
 
-        // Clearing or replacing an existing Partner PIN requires authorization (cannot overwrite sister's PIN!).
+        // Replacing or removing an existing Partner PIN requires authorization.
         if (oldConfig.hasPartnerPin && (oldConfig.pinHash != newConfig.pinHash || oldConfig.pinSalt != newConfig.pinSalt)) {
+            return true
+        }
+
+        // Modifying or clearing the partner-locked block screen message or photo once set
+        // (or whenever a Partner PIN or Strict Mode is active) requires authorization.
+        val blockScreenChanged =
+            oldConfig.customBlockMessage != newConfig.customBlockMessage ||
+                oldConfig.customBlockPhotoPath != newConfig.customBlockPhotoPath
+        if (blockScreenChanged && (oldConfig.hasCustomBlockScreen || oldConfig.hasPartnerPin || oldConfig.strictModeEnabled)) {
             return true
         }
 

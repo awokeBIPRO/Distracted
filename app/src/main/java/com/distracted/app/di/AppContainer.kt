@@ -3,10 +3,13 @@ package com.distracted.app.di
 import android.content.Context
 import com.distracted.app.data.db.DistractedDatabase
 import com.distracted.app.data.prefs.ProtectionPreferences
+import com.distracted.app.data.repository.DailyUsageFloorRepository
+import com.distracted.app.data.repository.FailureLogRepository
 import com.distracted.app.data.repository.PendingChangeRepository
 import com.distracted.app.data.repository.RuleRepository
 import com.distracted.app.domain.ProtectionGate
 import com.distracted.app.system.AndroidClockProvider
+import com.distracted.app.system.BlockPhotoStorage
 import com.distracted.app.system.EnforcementCoordinator
 import com.distracted.app.system.InstalledAppsProvider
 import com.distracted.app.system.OverlayBlockerManager
@@ -23,12 +26,17 @@ class AppContainer(context: Context) {
     val ruleRepository: RuleRepository = RuleRepository(database.blockRuleDao())
     val pendingChangeRepository: PendingChangeRepository =
         PendingChangeRepository(database.pendingChangeDao())
+    val failureLogRepository: FailureLogRepository = FailureLogRepository(database.failureLogDao())
+    val dailyUsageFloorRepository: DailyUsageFloorRepository =
+        DailyUsageFloorRepository(database.dailyUsageFloorDao())
     val protectionPreferences: ProtectionPreferences = ProtectionPreferences(appContext)
 
     val clockProvider: AndroidClockProvider = AndroidClockProvider(appContext)
     val permissionChecker: PermissionChecker = PermissionChecker(appContext)
     val installedAppsProvider: InstalledAppsProvider = InstalledAppsProvider(appContext)
-    val usageTracker: UsageTracker = UsageTracker(appContext, permissionChecker)
+    val blockPhotoStorage: BlockPhotoStorage = BlockPhotoStorage(appContext)
+    val usageTracker: UsageTracker =
+        UsageTracker(appContext, permissionChecker, dailyUsageFloorRepository)
     val overlayBlockerManager: OverlayBlockerManager =
         OverlayBlockerManager(appContext, installedAppsProvider)
 
@@ -43,6 +51,8 @@ class AppContainer(context: Context) {
         context = appContext,
         ruleRepository = ruleRepository,
         protectionPreferences = protectionPreferences,
+        failureLogRepository = failureLogRepository,
+        installedAppsProvider = installedAppsProvider,
         usageTracker = usageTracker,
         overlayBlockerManager = overlayBlockerManager
     )

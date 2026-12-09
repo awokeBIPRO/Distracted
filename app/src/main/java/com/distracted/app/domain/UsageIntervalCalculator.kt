@@ -17,22 +17,99 @@ data class RawUsageEvent(
 }
 
 /**
+ * Stateful incremental accumulator for daily usage events.
+ * Allows [com.distracted.app.system.UsageTracker] to query only delta events since
+ * [lastProcessedEventMillis] rather than rescanning the entire day's event log.
+ */
+class IncrementalUsageAccumulator(
+    val dayStartMillis: Long
+) {
+    private val closedTotals = mutableMapOf<String, Long>()
+    private var openPackage: String? = null
+    private var openSessionStartMillis: Long? = null
+
+    var lastProcessedEventMillis: Long = dayStartMillis
+        private set
+
+    fun ingest(deltaEvents: List<RawUsageEvent>, nowMillis: Long) {
+        if (deltaEvents.isEmpty()) return
+        val sorted = deltaEvents
+            .filter { it.timestampMillis <= nowMillis }
+            .sortedBy { it.timestampMillis }
+
+        for (event in sorted) {
+            when (event.eventType) {
+                RawUsageEvent.EventType.FOREGROUND_START -> {
+                    if (openPackage == event.packageName && openSessionStartMillis != null) {
+                        // Already inside another activity of the same package; preserve start time.
+                    } else {
+                        if (openPackage != null) {
+                            closeOpenSession(event.timestampMillis, nowMillis)
+                        }
+                        openPackage = event.packageName
+                        openSessionStartMillis = event.timestampMillis
+                    }
+                }
+
+                RawUsageEvent.EventType.FOREGROUND_END -> {
+                    if (openPackage == event.packageName) {
+                        closeOpenSession(event.timestampMillis, nowMillis)
+                    }
+                }
+
+                RawUsageEvent.EventType.SCREEN_OFF_OR_LOCKED -> {
+                    closeOpenSession(event.timestampMillis, nowMillis)
+                }
+            }
+            if (event.timestampMillis > lastProcessedEventMillis) {
+                lastProcessedEventMillis = event.timestampMillis
+            }
+        }
+    }
+
+    /**
+     * Returns an immutable snapshot of today's foreground usage in milliseconds per package,
+     * including the currently open session up to [nowMillis] when [isScreenInteractive] is true.
+     */
+    fun snapshotTotals(
+        nowMillis: Long,
+        isScreenInteractive: Boolean = true,
+        activePackageOverride: String? = null
+    ): Map<String, Long> {
+        val result = closedTotals.toMutableMap()
+        val pkg = openPackage
+        val start = openSessionStartMillis
+        if (isScreenInteractive && pkg != null && start != null) {
+            if (activePackageOverride == null || activePackageOverride == pkg) {
+                val clampedStart = maxOf(start, dayStartMillis)
+                val clampedEnd = nowMillis
+                if (clampedEnd > clampedStart) {
+                    result[pkg] = (result[pkg] ?: 0L) + (clampedEnd - clampedStart)
+                }
+            }
+        }
+        return result
+    }
+
+    private fun closeOpenSession(endTime: Long, nowMillis: Long) {
+        val pkg = openPackage ?: return
+        val start = openSessionStartMillis ?: return
+        val clampedStart = maxOf(start, dayStartMillis)
+        val clampedEnd = minOf(endTime, nowMillis)
+        if (clampedEnd > clampedStart) {
+            closedTotals[pkg] = (closedTotals[pkg] ?: 0L) + (clampedEnd - clampedStart)
+        }
+        openPackage = null
+        openSessionStartMillis = null
+    }
+}
+
+/**
  * Pure calculator that aggregates accurate foreground durations per package
  * within `[dayStartMillis, nowMillis]` from chronological [RawUsageEvent]s.
  */
 object UsageIntervalCalculator {
 
-    /**
-     * Computes total active foreground duration in milliseconds per package
-     * clamped to `[dayStartMillis, nowMillis]`.
-     *
-     * Handles:
-     * - Midnight rollover (sessions started before [dayStartMillis] and ended after)
-     * - Rapid activity switches within the same package
-     * - Missing pause events when another app takes foreground
-     * - Screen off / keyguard shown terminating active sessions
-     * - Currently open session at [nowMillis] when [isScreenInteractive] is true
-     */
     fun calculateDailyUsage(
         events: List<RawUsageEvent>,
         dayStartMillis: Long,
@@ -41,61 +118,12 @@ object UsageIntervalCalculator {
         activePackageOverride: String? = null
     ): Map<String, Long> {
         if (nowMillis <= dayStartMillis) return emptyMap()
-
-        val sortedEvents = events
-            .filter { it.timestampMillis <= nowMillis }
-            .sortedBy { it.timestampMillis }
-
-        val totals = mutableMapOf<String, Long>()
-        var currentForegroundPackage: String? = null
-        var currentSessionStart: Long? = null
-
-        fun closeCurrentSession(endTime: Long) {
-            val pkg = currentForegroundPackage ?: return
-            val start = currentSessionStart ?: return
-            val clampedStart = maxOf(start, dayStartMillis)
-            val clampedEnd = minOf(endTime, nowMillis)
-            if (clampedEnd > clampedStart) {
-                totals[pkg] = (totals[pkg] ?: 0L) + (clampedEnd - clampedStart)
-            }
-            currentForegroundPackage = null
-            currentSessionStart = null
-        }
-
-        for (event in sortedEvents) {
-            when (event.eventType) {
-                RawUsageEvent.EventType.FOREGROUND_START -> {
-                    if (currentForegroundPackage == event.packageName && currentSessionStart != null) {
-                        // Already inside another activity of the same app; preserve session start.
-                        continue
-                    }
-                    // Implicitly close any previous app if Android skipped its pause event.
-                    if (currentForegroundPackage != null) {
-                        closeCurrentSession(event.timestampMillis)
-                    }
-                    currentForegroundPackage = event.packageName
-                    currentSessionStart = event.timestampMillis
-                }
-
-                RawUsageEvent.EventType.FOREGROUND_END -> {
-                    if (currentForegroundPackage == event.packageName) {
-                        closeCurrentSession(event.timestampMillis)
-                    }
-                }
-
-                RawUsageEvent.EventType.SCREEN_OFF_OR_LOCKED -> {
-                    closeCurrentSession(event.timestampMillis)
-                }
-            }
-        }
-
-        // If an app is still in foreground right now and screen is on, count time up to nowMillis.
-        if (isScreenInteractive && currentForegroundPackage != null && currentSessionStart != null) {
-            if (activePackageOverride == null || activePackageOverride == currentForegroundPackage) {
-                closeCurrentSession(nowMillis)
-            }
-        }
-
-        return totals
+        val accumulator = IncrementalUsageAccumulator(dayStartMillis)
+        accumulator.ingest(events, nowMillis)
+        return accumulator.snapshotTotals(
+            nowMillis = nowMillis,
+            isScreenInteractive = isScreenInteractive,
+            activePackageOverride = activePackageOverride
+        )
     }
 }

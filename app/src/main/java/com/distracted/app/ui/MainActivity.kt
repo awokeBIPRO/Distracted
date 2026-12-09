@@ -40,6 +40,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.distracted.app.DistractedApplication
 import com.distracted.app.system.BlockerMonitorService
+import com.distracted.app.system.WatchdogWorker
 import com.distracted.app.ui.components.ProtectionGateDialog
 import com.distracted.app.ui.screens.DashboardScreen
 import com.distracted.app.ui.screens.ProtectionScreen
@@ -65,6 +66,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         BlockerMonitorService.ensureRunning(this)
+        WatchdogWorker.schedule(this)
 
         setContent {
             DistractedTheme {
@@ -104,12 +106,18 @@ private fun DistractedAppRoot(
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                viewModel.refreshPermissionsAndUsage()
+            when (event) {
+                Lifecycle.Event.ON_START -> viewModel.setUiVisible(true)
+                Lifecycle.Event.ON_RESUME -> viewModel.refreshPermissionsAndUsage()
+                Lifecycle.Event.ON_STOP -> viewModel.setUiVisible(false)
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        onDispose {
+            viewModel.setUiVisible(false)
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
     }
 
     LaunchedEffect(state.snackbarMessage) {
@@ -179,6 +187,8 @@ private fun DistractedAppRoot(
                 2 -> ProtectionScreen(
                     state = state,
                     permissionChecker = appContainer.permissionChecker,
+                    onToggleStrictMode = viewModel::toggleStrictMode,
+                    onUpdateBlockScreen = viewModel::updateBlockScreenContent,
                     onSelectMode = viewModel::updateProtectionMode,
                     onSelectCooldownHours = viewModel::updateCooldownHours,
                     onSetPartnerPin = viewModel::setPartnerPin,

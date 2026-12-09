@@ -1,5 +1,6 @@
 package com.distracted.app.system
 
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -12,6 +13,7 @@ import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.distracted.app.DistractedApplication
@@ -23,20 +25,30 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
- * Foreground monitoring service that runs a lightweight 1-second enforcement loop
- * while the device screen is interactive, ensuring apps are blocked the exact second
- * a daily limit is exhausted or a scheduled blackout begins.
+ * Ultra-low-battery foreground enforcement service.
+ *
+ * - Runs ZERO background polling when [BlockerAccessibilityService] is active (enforcement is
+ *   purely event-driven with exact single-shot deadline timers inside [EnforcementCoordinator]).
+ * - Listens to screen ON/OFF/UNLOCK broadcasts so active timers pause immediately on screen off.
+ * - Self-heals via [ServiceRestartReceiver] (`AlarmManager`) and [WatchdogWorker] (`WorkManager`)
+ *   if the task is swiped away or killed by Android's OOM killer.
  */
 class BlockerMonitorService : Service() {
 
     companion object {
         private const val CHANNEL_ID = "distracted_enforcement"
         private const val NOTIFICATION_ID = 1001
-        private const val TICK_INTERVAL_MILLIS = 1_000L
+        private const val FALLBACK_POLL_INTERVAL_MILLIS = 5_000L
+        private const val RESTART_DELAY_MILLIS = 1_500L
+
+        @Volatile
+        var isRunning: Boolean = false
+            private set
 
         fun ensureRunning(context: Context) {
             val intent = Intent(context, BlockerMonitorService::class.java)
@@ -47,13 +59,19 @@ class BlockerMonitorService : Service() {
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private var tickJob: Job? = null
+    private var fallbackPollJob: Job? = null
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
-                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> startTicker()
-                Intent.ACTION_SCREEN_OFF -> stopTicker()
+                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
+                    container.enforcementCoordinator.onScreenOn()
+                    startFallbackPollIfNeeded()
+                }
+                Intent.ACTION_SCREEN_OFF -> {
+                    stopFallbackPoll()
+                    container.enforcementCoordinator.onScreenOff()
+                }
             }
         }
     }
@@ -63,6 +81,7 @@ class BlockerMonitorService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        isRunning = true
         createNotificationChannel()
         val notification = buildNotification()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -87,50 +106,93 @@ class BlockerMonitorService : Service() {
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
 
+        WatchdogWorker.schedule(this)
         observeStatusForNotification()
+
         if (container.usageTracker.isScreenInteractive()) {
-            startTicker()
+            container.enforcementCoordinator.onScreenOn()
+            startFallbackPollIfNeeded()
         }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        isRunning = true
         if (container.usageTracker.isScreenInteractive()) {
-            startTicker()
+            startFallbackPollIfNeeded()
         }
         return START_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        scheduleSelfRestart()
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
-        stopTicker()
+        isRunning = false
+        stopFallbackPoll()
         runCatching { unregisterReceiver(screenReceiver) }
         serviceScope.cancel()
+        scheduleSelfRestart()
         super.onDestroy()
     }
 
-    private fun startTicker() {
-        if (tickJob?.isActive == true) return
-        tickJob = serviceScope.launch {
+    /**
+     * Only polls lightly (every 5s) if AccessibilityService is NOT running.
+     * When AccessibilityService is enabled, exits immediately for zero-polling battery efficiency.
+     */
+    private fun startFallbackPollIfNeeded() {
+        if (BlockerAccessibilityService.isRunning()) {
+            stopFallbackPoll()
+            return
+        }
+        if (fallbackPollJob?.isActive == true) return
+        fallbackPollJob = serviceScope.launch {
             while (isActive) {
-                runCatching {
-                    container.enforcementCoordinator.onPeriodicTick()
+                if (BlockerAccessibilityService.isRunning()) {
+                    // Accessibility came online — switch cleanly to zero-polling event-driven mode.
+                    break
                 }
-                delay(TICK_INTERVAL_MILLIS)
+                runCatching {
+                    container.enforcementCoordinator.onFallbackPollWhenAccessibilityDisabled()
+                }
+                delay(FALLBACK_POLL_INTERVAL_MILLIS)
             }
         }
     }
 
-    private fun stopTicker() {
-        tickJob?.cancel()
-        tickJob = null
+    private fun stopFallbackPoll() {
+        fallbackPollJob?.cancel()
+        fallbackPollJob = null
+    }
+
+    private fun scheduleSelfRestart() {
+        runCatching {
+            val alarmManager = getSystemService(Context.ALARM_SERVICE) as AlarmManager
+            val restartIntent = Intent(applicationContext, ServiceRestartReceiver::class.java)
+            val pendingIntent = PendingIntent.getBroadcast(
+                applicationContext,
+                2001,
+                restartIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            alarmManager.setAndAllowWhileIdle(
+                AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                SystemClock.elapsedRealtime() + RESTART_DELAY_MILLIS,
+                pendingIntent
+            )
+        }
     }
 
     private fun observeStatusForNotification() {
         serviceScope.launch {
-            container.ruleRepository.rulesFlow.collect { rules ->
+            combine(
+                container.ruleRepository.rulesFlow,
+                container.protectionPreferences.configFlow
+            ) { rules, config -> rules to config }.collect { (rules, config) ->
                 val enabledCount = rules.count { it.enabled }
-                val config = container.enforcementCoordinator.getCachedConfig()
                 val text = if (enabledCount == 0) {
                     "No active rules yet • Tap to add limits"
                 } else {

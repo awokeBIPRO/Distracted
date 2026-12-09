@@ -3,6 +3,8 @@ package com.distracted.app.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -17,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.Report
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Warning
@@ -32,6 +35,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -41,6 +45,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.distracted.app.data.model.AppUsageInfo
 import com.distracted.app.data.model.BlockDecision
+import com.distracted.app.data.model.FailureLog
 import com.distracted.app.data.model.PendingChangeStatus
 import com.distracted.app.data.model.formatDurationShort
 import com.distracted.app.system.InstalledAppsProvider
@@ -62,6 +67,10 @@ import com.distracted.app.ui.theme.SlateSurfaceElevated
 import com.distracted.app.ui.theme.TextSecondary
 import com.distracted.app.ui.theme.WarnAmber
 import com.distracted.app.ui.theme.WarnAmberContainer
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 @Composable
 fun DashboardScreen(
@@ -86,7 +95,12 @@ fun DashboardScreen(
             )
         }
 
-        if (!state.permissionStatus.allCoreGranted || !state.permissionStatus.notificationsGranted) {
+        val needsAnySetup = !state.permissionStatus.allCoreGranted ||
+            !state.permissionStatus.notificationsGranted ||
+            !state.permissionStatus.deviceAdminActive ||
+            !state.permissionStatus.batteryOptimizationIgnored
+
+        if (needsAnySetup) {
             item {
                 PermissionsSetupCard(
                     status = state.permissionStatus,
@@ -142,9 +156,48 @@ fun DashboardScreen(
                 )
             }
         }
+
+        // Accountability / Failure Log Section
+        item {
+            Spacer(modifier = Modifier.height(4.dp))
+            FailureLogSummaryHeader(todayCount = state.todayFailureCount)
+        }
+
+        if (state.recentFailures.isEmpty()) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = SlateSurface),
+                    border = BorderStroke(1.dp, GuardEmerald.copy(alpha = 0.4f)),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CheckCircle,
+                            contentDescription = null,
+                            tint = GuardEmerald
+                        )
+                        Text(
+                            text = "No logged failures yet. Stay disciplined.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TextSecondary
+                        )
+                    }
+                }
+            }
+        } else {
+            items(state.recentFailures.take(15), key = { it.id }) { log ->
+                FailureLogRowCard(log = log, appsProvider = appsProvider)
+            }
+        }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ShieldHeroCard(
     state: MainUiState,
@@ -195,22 +248,31 @@ private fun ShieldHeroCard(
                 }
             }
 
-            Row(
+            FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 StatusPill(
                     text = state.protectionConfig.summaryLabel(),
                     containerColor = FocusIndigoContainer,
                     contentColor = Color(0xFFC7D2FE)
                 )
-                if (state.protectionConfig.tamperGuardEnabled) {
+                if (state.protectionConfig.effectiveTamperGuardEnabled) {
                     StatusPill(
                         text = "Tamper Guard ON",
                         containerColor = ShieldRedContainer,
                         contentColor = Color(0xFFFECACA)
                     )
                 }
+                StatusPill(
+                    text = if (state.todayFailureCount == 0) {
+                        "0 failures today"
+                    } else {
+                        "${state.todayFailureCount} failure${if (state.todayFailureCount == 1) "" else "s"} today"
+                    },
+                    containerColor = if (state.todayFailureCount == 0) GuardEmeraldContainer else ShieldRedContainer,
+                    contentColor = if (state.todayFailureCount == 0) GuardEmerald else Color(0xFFFCA5A5)
+                )
             }
 
             if (state.partnerSessionRemainingMillis > 0L) {
@@ -273,39 +335,45 @@ private fun PermissionsSetupCard(
                 fontWeight = FontWeight.Bold
             )
             Text(
-                text = "Android requires these permissions so Distracted can track real usage and draw an un-dismissible block screen instantly.",
+                text = "Enable these permissions so Distracted tracks usage with minimal battery, survives reboots, and prevents Force Stop.",
                 style = MaterialTheme.typography.bodySmall,
                 color = TextSecondary
             )
 
             PermissionRow(
                 title = "Usage Access (Required)",
-                subtitle = "Tracks actual foreground time spent in each app",
+                subtitle = "Tracks exact foreground time spent in each app",
                 granted = status.usageStatsGranted,
                 onGrantClick = { permissionChecker.openUsageAccessSettings() }
             )
             PermissionRow(
                 title = "Display Over Other Apps (Required)",
-                subtitle = "Draws the full-screen blocking shield over restricted apps",
+                subtitle = "Draws the un-dismissible full-screen lock overlay",
                 granted = status.overlayGranted,
                 onGrantClick = { permissionChecker.openOverlaySettings() }
             )
             PermissionRow(
                 title = "Accessibility Service (Required)",
-                subtitle = "Detects reopened apps instantly & powers Settings Tamper Guard",
+                subtitle = "Event-driven instant blocking (low battery) & Force-Stop Tamper Guard",
                 granted = status.accessibilityEnabled,
                 onGrantClick = { permissionChecker.openAccessibilitySettings() }
             )
             PermissionRow(
+                title = "Force-Stop & Uninstall Shield (Device Admin)",
+                subtitle = "Hardens Distracted against impulsive Force Stop & Uninstall in Settings",
+                granted = status.deviceAdminActive,
+                onGrantClick = { permissionChecker.openDeviceAdminSettings() }
+            )
+            PermissionRow(
                 title = "Notifications",
-                subtitle = "Keeps the enforcement service alive reliably in the background",
+                subtitle = "Keeps the enforcement service alive reliably",
                 granted = status.notificationsGranted,
                 onGrantClick = onRequestNotificationPermission
             )
             if (!status.batteryOptimizationIgnored) {
                 PermissionRow(
-                    title = "Unrestricted Battery (Recommended)",
-                    subtitle = "Prevents Android from putting Distracted to sleep overnight",
+                    title = "Unrestricted Battery",
+                    subtitle = "Prevents Android from killing Distracted in the background",
                     granted = false,
                     onGrantClick = { permissionChecker.openBatteryOptimizationSettings() }
                 )
@@ -357,6 +425,91 @@ private fun PermissionRow(
             ) {
                 Text("Enable", style = MaterialTheme.typography.labelMedium)
             }
+        }
+    }
+}
+
+@Composable
+private fun FailureLogSummaryHeader(todayCount: Int) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = "Accountability Failure Log",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold
+        )
+        StatusPill(
+            text = if (todayCount == 0) "Clean Today" else "$todayCount Today",
+            containerColor = if (todayCount == 0) GuardEmeraldContainer else ShieldRedContainer,
+            contentColor = if (todayCount == 0) GuardEmerald else Color(0xFFFCA5A5)
+        )
+    }
+}
+
+@Composable
+private fun FailureLogRowCard(
+    log: FailureLog,
+    appsProvider: InstalledAppsProvider
+) {
+    val formatter = remember {
+        DateTimeFormatter.ofPattern("MMM d • h:mm a", Locale.US)
+    }
+    val timeText = remember(log.timestampMillis) {
+        Instant.ofEpochMilli(log.timestampMillis)
+            .atZone(ZoneId.systemDefault())
+            .format(formatter)
+    }
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = SlateSurface),
+        border = BorderStroke(1.dp, ShieldRed.copy(alpha = 0.35f)),
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            AppIconBadge(
+                packageName = log.packageName,
+                appsProvider = appsProvider,
+                size = 36.dp
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = log.appLabel,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = timeText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextSecondary
+                    )
+                }
+                Text(
+                    text = "Accepted failure • ${log.ruleName}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFFFCA5A5)
+                )
+            }
+            Icon(
+                imageVector = Icons.Default.Report,
+                contentDescription = null,
+                tint = ShieldRed,
+                modifier = Modifier.size(18.dp)
+            )
         }
     }
 }

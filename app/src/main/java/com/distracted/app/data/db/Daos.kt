@@ -45,3 +45,30 @@ interface PendingChangeDao {
     @Query("DELETE FROM pending_changes WHERE id = :id")
     suspend fun deleteById(id: Long)
 }
+
+@Dao
+interface FailureLogDao {
+    @Query("SELECT * FROM failure_logs ORDER BY timestampMillis DESC LIMIT :limit")
+    fun observeRecent(limit: Int = 50): Flow<List<FailureLogEntity>>
+
+    @Query("SELECT COUNT(*) FROM failure_logs WHERE dateIso = :dateIso")
+    fun observeCountForDate(dateIso: String): Flow<Int>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(entity: FailureLogEntity): Long
+}
+
+@Dao
+interface DailyUsageFloorDao {
+    @Query("SELECT * FROM daily_usage_floor WHERE dateIso = :dateIso")
+    suspend fun getForDate(dateIso: String): List<DailyUsageFloorEntity>
+
+    @Query("SELECT confirmedMillis FROM daily_usage_floor WHERE dateIso = :dateIso AND packageName = :packageName LIMIT 1")
+    suspend fun getFloorMillis(dateIso: String, packageName: String): Long?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: DailyUsageFloorEntity)
+
+    @Query("DELETE FROM daily_usage_floor WHERE dateIso < :keepFromDateIso")
+    suspend fun pruneOlderThan(keepFromDateIso: String)
+}

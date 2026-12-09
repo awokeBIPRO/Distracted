@@ -20,8 +20,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
-    <!-- Restart enforcement automatically on device reboot -->
+    <!-- Restart enforcement automatically on device reboot & keep watchdog alive -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <!-- Stay alive reliably without aggressive OEM battery killing -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
@@ -58,18 +59,19 @@
             android:showWhenLocked="true"
             android:theme="@style/Theme.Distracted.Blocker" />
 
-        <!-- Persistent foreground monitoring service -->
+        <!-- Persistent event-driven enforcement service -->
         <service
             android:name=".system.BlockerMonitorService"
             android:enabled="true"
             android:exported="false"
-            android:foregroundServiceType="specialUse">
+            android:foregroundServiceType="specialUse"
+            android:stopWithTask="false">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Enforces user-configured screen time limits and app blocking schedules in real time." />
         </service>
 
-        <!-- Instant foreground app detection & optional anti-tamper Settings guard -->
+        <!-- Instant foreground app detection & active anti-tamper Settings guard -->
         <service
             android:name=".system.BlockerAccessibilityService"
             android:exported="false"
@@ -83,20 +85,28 @@
                 android:resource="@xml/accessibility_service_config" />
         </service>
 
-        <!-- Auto-restart service on boot and app updates -->
+        <!-- Auto-restart service on boot, user unlock, and app updates -->
         <receiver
             android:name=".system.BootCompletedReceiver"
-            android:directBootAware="false"
+            android:directBootAware="true"
             android:enabled="true"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+                <action android:name="android.intent.action.USER_UNLOCKED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
                 <action android:name="android.intent.action.QUICKBOOT_POWERON" />
             </intent-filter>
         </receiver>
 
-        <!-- Optional Device Admin to prevent impulsive uninstall -->
+        <!-- Self-healing restart receiver triggered if the system or task removal kills the service -->
+        <receiver
+            android:name=".system.ServiceRestartReceiver"
+            android:enabled="true"
+            android:exported="false" />
+
+        <!-- Device Admin to prevent impulsive uninstall & harden against Force Stop -->
         <receiver
             android:name=".system.DistractedDeviceAdminReceiver"
             android:description="@string/device_admin_description"

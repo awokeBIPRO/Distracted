@@ -1,10 +1,12 @@
 package com.distracted.app.ui
 
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.distracted.app.data.model.AppUsageInfo
 import com.distracted.app.data.model.BlockRule
+import com.distracted.app.data.model.FailureLog
 import com.distracted.app.data.model.InstalledApp
 import com.distracted.app.data.model.PendingChange
 import com.distracted.app.data.model.PendingChangeStatus
@@ -21,6 +23,7 @@ import com.distracted.app.domain.ProtectedMutation
 import com.distracted.app.domain.RuleEvaluator
 import com.distracted.app.system.PermissionStatus
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -49,6 +52,8 @@ data class MainUiState(
     val rules: List<BlockRule> = emptyList(),
     val protectionConfig: ProtectionConfig = ProtectionConfig(),
     val pendingChanges: List<PendingChangeUi> = emptyList(),
+    val recentFailures: List<FailureLog> = emptyList(),
+    val todayFailureCount: Int = 0,
     val permissionStatus: PermissionStatus = PermissionStatus(
         usageStatsGranted = false,
         overlayGranted = false,
@@ -71,11 +76,11 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
 
     private val rawPendingChanges = MutableStateFlow<List<PendingChange>>(emptyList())
+    private var foregroundRefreshJob: Job? = null
 
     init {
         loadInstalledApps()
         observeCoreFlows()
-        startLiveRefreshLoop()
     }
 
     private fun observeCoreFlows() {
@@ -83,42 +88,67 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
             combine(
                 container.ruleRepository.rulesFlow,
                 container.protectionPreferences.configFlow,
-                container.pendingChangeRepository.pendingChangesFlow
-            ) { rules, config, pending ->
-                Triple(rules, config, pending)
-            }.collect { (rules, config, pending) ->
-                rawPendingChanges.value = pending
+                container.pendingChangeRepository.pendingChangesFlow,
+                container.failureLogRepository.observeRecent(50),
+                container.failureLogRepository.observeTodayCount()
+            ) { rules, config, pending, failures, todayFailureCount ->
+                CoreSnapshot(rules, config, pending, failures, todayFailureCount)
+            }.collect { snap ->
+                rawPendingChanges.value = snap.pending
                 _uiState.update { state ->
                     state.copy(
-                        rules = rules,
-                        protectionConfig = config,
-                        pendingChanges = evaluatePending(pending),
-                        partnerSessionRemainingMillis = (config.partnerUnlockUntilMillis - container.clockProvider.wallTimeMillis())
+                        rules = snap.rules,
+                        protectionConfig = snap.config,
+                        pendingChanges = evaluatePending(snap.pending),
+                        recentFailures = snap.failures,
+                        todayFailureCount = snap.todayFailureCount,
+                        partnerSessionRemainingMillis = (snap.config.partnerUnlockUntilMillis - container.clockProvider.wallTimeMillis())
                             .coerceAtLeast(0L)
                     )
                 }
-                refreshUsageStats(rules)
+                refreshUsageStats(snap.rules)
             }
         }
     }
 
-    private fun startLiveRefreshLoop() {
-        viewModelScope.launch {
+    private data class CoreSnapshot(
+        val rules: List<BlockRule>,
+        val config: ProtectionConfig,
+        val pending: List<PendingChange>,
+        val failures: List<FailureLog>,
+        val todayFailureCount: Int
+    )
+
+    /**
+     * Runs live countdown & usage refreshes ONLY while the UI is actually visible on screen
+     * so Distracted uses zero UI-loop CPU in the background.
+     */
+    fun setUiVisible(visible: Boolean) {
+        if (!visible) {
+            foregroundRefreshJob?.cancel()
+            foregroundRefreshJob = null
+            return
+        }
+        refreshPermissionsAndUsage()
+        if (foregroundRefreshJob?.isActive == true) return
+        foregroundRefreshJob = viewModelScope.launch {
             var tick = 0
             while (isActive) {
                 delay(1_000L)
                 tick++
                 val now = container.clockProvider.wallTimeMillis()
                 val currentConfig = _uiState.value.protectionConfig
-                _uiState.update { state ->
-                    state.copy(
-                        pendingChanges = evaluatePending(rawPendingChanges.value),
-                        partnerSessionRemainingMillis = (currentConfig.partnerUnlockUntilMillis - now)
-                            .coerceAtLeast(0L)
-                    )
+                if (rawPendingChanges.value.isNotEmpty() || currentConfig.partnerUnlockUntilMillis > now) {
+                    _uiState.update { state ->
+                        state.copy(
+                            pendingChanges = evaluatePending(rawPendingChanges.value),
+                            partnerSessionRemainingMillis = (currentConfig.partnerUnlockUntilMillis - now)
+                                .coerceAtLeast(0L)
+                        )
+                    }
                 }
-                if (tick % 5 == 0) {
-                    refreshPermissionsAndUsage()
+                if (tick % 10 == 0) {
+                    refreshUsageStats(_uiState.value.rules)
                 }
             }
         }
@@ -153,11 +183,11 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                 val now = ZonedDateTime.now()
 
                 trackedPackages.map { pkg ->
-                    val used = todayUsage[pkg] ?: 0L
+                    val baseUsed = todayUsage[pkg] ?: 0L
+                    val used = container.enforcementCoordinator.combineWithLiveSession(pkg, baseUsed)
                     val matchingRules = rules.filter { pkg in it.packages }
-                    val strictestLimitMinutes = matchingRules
-                        .filter { it.enabled && it.ruleType == RuleType.DAILY_LIMIT }
-                        .minOfOrNull { it.dailyLimitMinutes }
+                    val strictestLimitMillis =
+                        RuleEvaluator.strictestActiveDailyLimitMillis(pkg, matchingRules, now)
 
                     val decision = RuleEvaluator.evaluate(
                         packageName = pkg,
@@ -170,7 +200,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                         packageName = pkg,
                         label = container.installedAppsProvider.getAppLabel(pkg),
                         usedMillisToday = used,
-                        strictestDailyLimitMillis = strictestLimitMinutes?.let { it * 60_000L },
+                        strictestDailyLimitMillis = strictestLimitMillis,
                         blockDecision = decision,
                         matchingRules = matchingRules
                     )
@@ -238,8 +268,8 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                     name = "No Social After Midnight",
                     packages = fallbackSocial,
                     ruleType = RuleType.SCHEDULE,
-                    startMinuteOfDay = 0, // 12:00 AM
-                    endMinuteOfDay = 360, // 6:00 AM
+                    startMinuteOfDay = 0,
+                    endMinuteOfDay = 360,
                     activeDayValues = BlockRule.ALL_DAYS,
                     enabled = true
                 )
@@ -248,13 +278,66 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                     name = "No Social Before Noon (Weekdays)",
                     packages = fallbackSocial,
                     ruleType = RuleType.SCHEDULE,
-                    startMinuteOfDay = 0, // 12:00 AM
-                    endMinuteOfDay = 720, // 12:00 PM
+                    startMinuteOfDay = 0,
+                    endMinuteOfDay = 720,
                     activeDayValues = BlockRule.WEEKDAYS,
                     enabled = true
                 )
             }
             saveRule(rule)
+        }
+    }
+
+    fun toggleStrictMode(enabled: Boolean) {
+        viewModelScope.launch {
+            val current = _uiState.value.protectionConfig
+            val nextMode = if (enabled && current.mode == ProtectionMode.NONE) {
+                if (current.hasPartnerPin) ProtectionMode.STRICT_PIN else ProtectionMode.COOLDOWN
+            } else {
+                current.mode
+            }
+            val updated = current.copy(
+                strictModeEnabled = enabled,
+                tamperGuardEnabled = if (enabled) true else current.tamperGuardEnabled,
+                mode = nextMode
+            )
+            handleGateOutcome(
+                outcome = container.protectionGate.submitProtectionUpdate(
+                    newConfig = updated,
+                    summary = if (enabled) "Enable Strict Mode" else "Disable Strict Mode"
+                ),
+                appliedMessage = if (enabled) {
+                    "Strict Mode enabled — survives reboots & blocks Force Stop"
+                } else {
+                    "Strict Mode disabled"
+                }
+            )
+        }
+    }
+
+    fun updateBlockScreenContent(message: String, pickedPhotoUri: Uri?, clearPhoto: Boolean) {
+        viewModelScope.launch {
+            val current = _uiState.value.protectionConfig
+            val resolvedPhotoPath = when {
+                clearPhoto -> null
+                pickedPhotoUri != null -> withContext(Dispatchers.IO) {
+                    container.blockPhotoStorage.importPhotoFromUri(pickedPhotoUri)
+                } ?: current.customBlockPhotoPath
+                else -> current.customBlockPhotoPath
+            }
+
+            val updated = current.copy(
+                customBlockMessage = message.trim(),
+                customBlockPhotoPath = resolvedPhotoPath
+            )
+
+            handleGateOutcome(
+                outcome = container.protectionGate.submitProtectionUpdate(
+                    newConfig = updated,
+                    summary = "Update partner-locked block screen message/photo"
+                ),
+                appliedMessage = "Block screen updated & locked"
+            )
         }
     }
 
@@ -295,6 +378,10 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
     fun toggleTamperGuard(enabled: Boolean) {
         viewModelScope.launch {
             val current = _uiState.value.protectionConfig
+            if (!enabled && current.strictModeEnabled) {
+                showSnackbar("Tamper Guard is required while Strict Mode is active.")
+                return@launch
+            }
             val updated = current.copy(tamperGuardEnabled = enabled)
             handleGateOutcome(
                 outcome = container.protectionGate.submitProtectionUpdate(

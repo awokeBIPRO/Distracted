@@ -9,15 +9,16 @@ import java.time.DayOfWeek
 import java.time.ZonedDateTime
 
 /**
- * Pure domain evaluator determining whether a package is blocked at a given moment
- * and usage total across all enabled [BlockRule]s.
+ * Pure domain evaluator determining whether a package is blocked at a given moment,
+ * computing exact remaining allowances and next scheduled blackout deadlines for
+ * zero-polling event-driven enforcement.
  */
 object RuleEvaluator {
 
+    private const val MINUTES_PER_WEEK = 7 * 1440
+
     /**
      * Evaluate [packageName] against [rules] at [now] given [usedMillisToday].
-     * Schedule blocks are checked alongside daily limits; if any rule triggers,
-     * returns [BlockDecision.Blocked] with clear reason and next unlock time.
      */
     fun evaluate(
         packageName: String,
@@ -28,7 +29,6 @@ object RuleEvaluator {
         val applicableRules = rules.filter { it.enabled && packageName in it.packages }
         if (applicableRules.isEmpty()) return BlockDecision.Allowed
 
-        // Evaluate active schedule blocks first so scheduled blackouts always state the window cleanly.
         for (rule in applicableRules) {
             if (rule.ruleType == RuleType.SCHEDULE) {
                 val scheduleMatch = evaluateSchedule(rule, now)
@@ -36,7 +36,6 @@ object RuleEvaluator {
             }
         }
 
-        // Evaluate daily usage limits (strictest violated limit wins).
         val violatedLimitRule = applicableRules
             .filter { it.ruleType == RuleType.DAILY_LIMIT }
             .filter { now.dayOfWeek in it.activeDays }
@@ -58,6 +57,80 @@ object RuleEvaluator {
     }
 
     /**
+     * Returns the strictest active daily limit in milliseconds for [packageName] on [now]'s day,
+     * or null if no enabled daily-limit rule applies today.
+     */
+    fun strictestActiveDailyLimitMillis(
+        packageName: String,
+        rules: List<BlockRule>,
+        now: ZonedDateTime
+    ): Long? {
+        return rules
+            .filter { it.enabled && it.ruleType == RuleType.DAILY_LIMIT && packageName in it.packages }
+            .filter { now.dayOfWeek in it.activeDays }
+            .minOfOrNull { it.dailyLimitMinutes * 60_000L }
+    }
+
+    /**
+     * Computes exact milliseconds from [now] until the next scheduled blackout begins for
+     * [packageName] across all enabled schedule rules (returns `0L` if already inside a schedule
+     * blackout, or `null` if no schedule rule covers [packageName]).
+     */
+    fun millisUntilNextScheduleStart(
+        packageName: String,
+        rules: List<BlockRule>,
+        now: ZonedDateTime
+    ): Long? {
+        val scheduleRules = rules.filter {
+            it.enabled && it.ruleType == RuleType.SCHEDULE && packageName in it.packages
+        }
+        if (scheduleRules.isEmpty()) return null
+
+        val combinedMask = BooleanArray(MINUTES_PER_WEEK)
+        var anyBlockedMinute = false
+        for (rule in scheduleRules) {
+            val mask = buildWeeklyCoverageMask(rule)
+            for (i in 0 until MINUTES_PER_WEEK) {
+                if (mask[i]) {
+                    combinedMask[i] = true
+                    anyBlockedMinute = true
+                }
+            }
+        }
+        if (!anyBlockedMinute) return null
+
+        val currentWeekMinute = (now.dayOfWeek.value - 1) * 1440 + now.hour * 60 + now.minute
+        if (combinedMask[currentWeekMinute]) return 0L
+
+        val subMinuteMillis = now.second * 1_000L + (now.nano / 1_000_000L)
+        for (offset in 1 until MINUTES_PER_WEEK) {
+            val candidate = (currentWeekMinute + offset) % MINUTES_PER_WEEK
+            if (combinedMask[candidate]) {
+                return (offset * 60_000L - subMinuteMillis).coerceAtLeast(0L)
+            }
+        }
+        return null
+    }
+
+    /**
+     * Computes exact milliseconds until [packageName] will next become blocked
+     * (whichever occurs sooner: exhausting today's daily limit or entering a scheduled blackout).
+     * Returns `0L` if already blocked, or `null` if no deadline applies.
+     */
+    fun millisUntilNextBlock(
+        packageName: String,
+        usedMillisToday: Long,
+        rules: List<BlockRule>,
+        now: ZonedDateTime
+    ): Long? {
+        val scheduleDelay = millisUntilNextScheduleStart(packageName, rules, now)
+        val limitMillis = strictestActiveDailyLimitMillis(packageName, rules, now)
+        val limitDelay = limitMillis?.let { (it - usedMillisToday).coerceAtLeast(0L) }
+
+        return listOfNotNull(scheduleDelay, limitDelay).minOrNull()
+    }
+
+    /**
      * Returns whether [rule] (of type [RuleType.SCHEDULE]) is active at [now],
      * including overnight windows (where startMinuteOfDay > endMinuteOfDay).
      */
@@ -76,7 +149,6 @@ object RuleEvaluator {
         val yesterday = today.minus(1)
 
         val (isActive, unlockText) = when {
-            // Equal start & end means a full 24-hour block on active days.
             start == end -> {
                 if (today in activeDays) {
                     true to "Blocked all day today (${nextAllowedDayHint(today, activeDays)})"
@@ -85,7 +157,6 @@ object RuleEvaluator {
                 }
             }
 
-            // Standard same-day window, e.g. 00:00 -> 12:00.
             start < end -> {
                 if (today in activeDays && minuteNow in start until end) {
                     true to "Unlocks today at ${formatMinuteOfDay(end)}"
@@ -94,7 +165,6 @@ object RuleEvaluator {
                 }
             }
 
-            // Overnight window crossing midnight, e.g. 23:00 -> 07:00.
             else -> {
                 when {
                     today in activeDays && minuteNow >= start ->
@@ -137,7 +207,7 @@ object RuleEvaluator {
      * Index = (dayOfWeek.value - 1) * 1440 + minuteOfDay.
      */
     fun buildWeeklyCoverageMask(rule: BlockRule): BooleanArray {
-        val mask = BooleanArray(7 * 1440)
+        val mask = BooleanArray(MINUTES_PER_WEEK)
         if (!rule.enabled || rule.ruleType != RuleType.SCHEDULE) return mask
 
         val start = rule.startMinuteOfDay.coerceIn(0, 1439)

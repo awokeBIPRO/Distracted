@@ -134,5 +134,30 @@ class RuleChangeClassifierTest {
                 base.copy(pinHash = "hashB", pinSalt = "saltB")
             )
         )
+
+        // Turning ON Strict Mode -> NOT weakening
+        val strictEnabled = base.copy(strictModeEnabled = true)
+        assertFalse(RuleChangeClassifier.isProtectionWeakening(base, strictEnabled))
+
+        // Turning OFF Strict Mode -> weakening
+        assertTrue(RuleChangeClassifier.isProtectionWeakening(strictEnabled, base))
+
+        // Modifying partner-locked custom block message or photo -> weakening
+        val withCustomScreen = strictEnabled.copy(
+            customBlockMessage = "Put the phone down.",
+            customBlockPhotoPath = "/files/sister_photo.jpg"
+        )
+        assertTrue(
+            RuleChangeClassifier.isProtectionWeakening(
+                withCustomScreen,
+                withCustomScreen.copy(customBlockMessage = "Edited by me")
+            )
+        )
+        assertTrue(
+            RuleChangeClassifier.isProtectionWeakening(
+                withCustomScreen,
+                withCustomScreen.copy(customBlockPhotoPath = null)
+            )
+        )
     }
 }

@@ -3,6 +3,7 @@ package com.distracted.app.data.db
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 import com.distracted.app.data.model.BlockRule
+import com.distracted.app.data.model.FailureLog
 import com.distracted.app.data.model.PendingActionType
 import com.distracted.app.data.model.PendingChange
 import com.distracted.app.data.model.RuleType
@@ -92,3 +93,52 @@ data class PendingChangeEntity(
         )
     }
 }
+
+@Entity(tableName = "failure_logs")
+data class FailureLogEntity(
+    @PrimaryKey(autoGenerate = true)
+    val id: Long = 0L,
+    val packageName: String,
+    val appLabel: String,
+    val ruleName: String,
+    val reason: String,
+    val timestampMillis: Long,
+    val dateIso: String
+) {
+    fun toDomain(): FailureLog = FailureLog(
+        id = id,
+        packageName = packageName,
+        appLabel = appLabel,
+        ruleName = ruleName,
+        reason = reason,
+        timestampMillis = timestampMillis,
+        dateIso = dateIso
+    )
+
+    companion object {
+        fun fromDomain(log: FailureLog): FailureLogEntity = FailureLogEntity(
+            id = log.id,
+            packageName = log.packageName,
+            appLabel = log.appLabel,
+            ruleName = log.ruleName,
+            reason = log.reason,
+            timestampMillis = log.timestampMillis,
+            dateIso = log.dateIso
+        )
+    }
+}
+
+/**
+ * Persisted monotonic high-water mark for daily app usage so rebooting or UsageStats hiccups
+ * can never reset or reduce today's accumulated usage time.
+ */
+@Entity(
+    tableName = "daily_usage_floor",
+    primaryKeys = ["dateIso", "packageName"]
+)
+data class DailyUsageFloorEntity(
+    val dateIso: String,
+    val packageName: String,
+    val confirmedMillis: Long,
+    val updatedAtMillis: Long
+)

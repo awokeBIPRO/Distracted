@@ -2,11 +2,12 @@
 <resources>
     <string name="app_name">Distracted</string>
     <string name="accessibility_service_label">Distracted App Blocker</string>
-    <string name="accessibility_service_description">Detects when a restricted app is opened so Distracted can immediately enforce your daily limits and schedules, and optionally blocks tampering with Distracted settings while strict protection is active.</string>
-    <string name="device_admin_label">Distracted Uninstall Shield</string>
-    <string name="device_admin_description">Prevents impulsive uninstallation of Distracted while your rules are active. Distracted does not wipe data or lock your device.</string>
+    <string name="accessibility_service_description">Detects when a restricted app is opened so Distracted can enforce your daily limits and schedules with minimal battery use, and blocks tampering with Distracted settings while protection is active.</string>
+    <string name="device_admin_label">Distracted Uninstall &amp; Force-Stop Shield</string>
+    <string name="device_admin_description">Prevents impulsive uninstallation and hardens Distracted against force-stopping while your rules are active. Distracted never wipes data or locks your device.</string>
     <string name="notification_channel_name">Blocker Enforcement</string>
     <string name="notification_channel_description">Keeps real-time usage tracking and scheduled app blocks active.</string>
-    <string name="overlay_leave_app">Leave App</string>
+    <string name="overlay_accept_failure">I accept I failed today</string>
+    <string name="overlay_return_home">Return Home</string>
     <string name="overlay_title_blocked">Time is up.</string>
 </resources>

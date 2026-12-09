@@ -5,18 +5,23 @@ import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.os.Build
 import android.os.PowerManager
+import com.distracted.app.data.repository.DailyUsageFloorRepository
+import com.distracted.app.domain.IncrementalUsageAccumulator
 import com.distracted.app.domain.RawUsageEvent
-import com.distracted.app.domain.UsageIntervalCalculator
 import java.time.LocalDate
 import java.time.ZoneId
 
 /**
- * Computes accurate real-time foreground app usage for today from Android's [UsageStatsManager]
- * event log, combined with live active-session tracking.
+ * Battery-optimized, second-accurate foreground usage tracker.
+ *
+ * Uses an incremental [IncrementalUsageAccumulator] so repeated reads only query delta
+ * [UsageEvents] since the last scan instead of re-reading the entire day, and reconciles
+ * totals with [DailyUsageFloorRepository] so device reboots never lose today's usage.
  */
 class UsageTracker(
     private val context: Context,
-    private val permissionChecker: PermissionChecker
+    private val permissionChecker: PermissionChecker,
+    private val dailyUsageFloorRepository: DailyUsageFloorRepository
 ) {
     private val usageStatsManager: UsageStatsManager? =
         context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
@@ -24,10 +29,16 @@ class UsageTracker(
     private val powerManager: PowerManager? =
         context.getSystemService(Context.POWER_SERVICE) as? PowerManager
 
+    private val lock = Any()
+    private var cachedDateIso: String? = null
+    private var accumulator: IncrementalUsageAccumulator? = null
+    private var lastQueryEndMillis: Long = 0L
+
     companion object {
-        // Query 6 hours prior to midnight to accurately catch sessions that crossed midnight.
         private const val MIDNIGHT_LOOKBACK_MILLIS = 6L * 3_600_000L
         private const val RECENT_FOREGROUND_WINDOW_MILLIS = 30_000L
+        // Small overlap window (500ms) avoids missing boundary events without double-counting.
+        private const val INCREMENTAL_OVERLAP_MILLIS = 500L
     }
 
     fun isScreenInteractive(): Boolean = powerManager?.isInteractive ?: true
@@ -36,38 +47,51 @@ class UsageTracker(
         LocalDate.now().atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
 
     /**
-     * Returns today's foreground usage in milliseconds per package.
-     * Passing [liveForegroundPackage] ensures the active session counts up to the current second
-     * without waiting for the user to leave the app.
+     * Returns today's foreground usage in milliseconds per package, reconciled against the
+     * persisted daily floor in Room so reboots never reduce tracked usage.
      */
-    fun getTodayUsageByPackage(liveForegroundPackage: String? = null): Map<String, Long> {
-        val manager = usageStatsManager ?: return emptyMap()
-        if (!permissionChecker.hasUsageStatsPermission()) return emptyMap()
+    suspend fun getTodayUsageByPackage(liveForegroundPackage: String? = null): Map<String, Long> {
+        val todayIso = LocalDate.now().toString()
+        val floors = dailyUsageFloorRepository.getAllForDate(todayIso)
+        val usageFromOs = queryIncrementalTotals(todayIso, liveForegroundPackage)
 
-        val now = System.currentTimeMillis()
-        val dayStart = startOfTodayMillis()
-        val queryStart = (dayStart - MIDNIGHT_LOOKBACK_MILLIS).coerceAtLeast(0L)
+        if (floors.isEmpty()) return usageFromOs
 
-        val events = queryNormalizedEvents(manager, queryStart, now)
-        return UsageIntervalCalculator.calculateDailyUsage(
-            events = events,
-            dayStartMillis = dayStart,
-            nowMillis = now,
-            isScreenInteractive = isScreenInteractive(),
-            activePackageOverride = liveForegroundPackage
-        )
+        val merged = usageFromOs.toMutableMap()
+        for ((pkg, floorMillis) in floors) {
+            val existing = merged[pkg] ?: 0L
+            if (floorMillis > existing) {
+                merged[pkg] = floorMillis
+            }
+        }
+        return merged
     }
 
     /**
-     * Convenience helper returning today's foreground usage in milliseconds for a single package.
+     * Returns today's foreground usage in milliseconds for a single package, reconciled with Room.
      */
-    fun getTodayUsageForPackage(packageName: String, liveForegroundPackage: String? = null): Long {
+    suspend fun getTodayUsageForPackage(
+        packageName: String,
+        liveForegroundPackage: String? = null
+    ): Long {
         return getTodayUsageByPackage(liveForegroundPackage)[packageName] ?: 0L
     }
 
     /**
-     * Best-effort fallback to detect the most recently resumed foreground package via UsageEvents
-     * when AccessibilityService hasn't yet observed a window transition.
+     * Persists a monotonic confirmed usage floor for [packageName] today.
+     */
+    suspend fun recordConfirmedFloor(packageName: String, confirmedMillis: Long) {
+        if (confirmedMillis <= 0L) return
+        dailyUsageFloorRepository.recordFloor(
+            packageName = packageName,
+            confirmedMillis = confirmedMillis,
+            dateIso = LocalDate.now().toString()
+        )
+    }
+
+    /**
+     * Lightweight fallback to detect the most recently resumed foreground package via UsageEvents
+     * ONLY when AccessibilityService is not running.
      */
     fun detectRecentForegroundPackage(): String? {
         val manager = usageStatsManager ?: return null
@@ -88,11 +112,48 @@ class UsageTracker(
         return lastActive
     }
 
+    private fun queryIncrementalTotals(
+        todayIso: String,
+        liveForegroundPackage: String?
+    ): Map<String, Long> {
+        val manager = usageStatsManager ?: return emptyMap()
+        if (!permissionChecker.hasUsageStatsPermission()) return emptyMap()
+
+        val now = System.currentTimeMillis()
+        val dayStart = startOfTodayMillis()
+
+        synchronized(lock) {
+            // Reset incremental cache cleanly on day rollover or backward clock change.
+            if (cachedDateIso != todayIso || accumulator == null || now < lastQueryEndMillis) {
+                cachedDateIso = todayIso
+                accumulator = IncrementalUsageAccumulator(dayStart)
+                val initialStart = (dayStart - MIDNIGHT_LOOKBACK_MILLIS).coerceAtLeast(0L)
+                val initialEvents = queryNormalizedEvents(manager, initialStart, now)
+                accumulator!!.ingest(initialEvents, now)
+                lastQueryEndMillis = now
+            } else if (now > lastQueryEndMillis) {
+                val deltaStart = (lastQueryEndMillis - INCREMENTAL_OVERLAP_MILLIS).coerceAtLeast(dayStart)
+                val alreadyProcessedUntil = accumulator!!.lastProcessedEventMillis
+                val deltaEvents = queryNormalizedEvents(manager, deltaStart, now)
+                    .filter { it.timestampMillis > alreadyProcessedUntil }
+                accumulator!!.ingest(deltaEvents, now)
+                lastQueryEndMillis = now
+            }
+
+            return accumulator!!.snapshotTotals(
+                nowMillis = now,
+                isScreenInteractive = isScreenInteractive(),
+                activePackageOverride = liveForegroundPackage
+            )
+        }
+    }
+
     private fun queryNormalizedEvents(
         manager: UsageStatsManager,
         startMillis: Long,
         endMillis: Long
     ): List<RawUsageEvent> {
+        if (endMillis <= startMillis) return emptyList()
         val rawEvents = mutableListOf<RawUsageEvent>()
         val usageEvents = runCatching { manager.queryEvents(startMillis, endMillis) }.getOrNull()
             ?: return emptyList()

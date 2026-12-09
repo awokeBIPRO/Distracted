@@ -2,6 +2,8 @@ package com.distracted.app.system
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.PixelFormat
 import android.os.Handler
 import android.os.Looper
@@ -18,15 +20,20 @@ import android.widget.TextView
 import com.distracted.app.R
 import com.distracted.app.data.model.BlockDecision
 import com.distracted.app.data.model.ProtectionConfig
+import java.io.File
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 /**
- * Displays and manages an un-dismissible full-screen [WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY]
- * blocking shield directly over restricted apps.
+ * Displays and manages an un-dismissible lock-screen style full-screen
+ * [WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY] shield over restricted apps.
  *
- * - Captures all touches and Back/Escape key presses so the user cannot swipe away or interact
- *   with the blocked app underneath.
- * - Offers only a single "Leave App" exit that returns the user cleanly to the Home screen.
- * - Falls back to [BlockScreenActivity] if overlay permission is missing.
+ * - Displays the partner-locked custom photo and personal message alongside the block reason.
+ * - Captures all touches and Back/Escape key events so the user cannot swipe away or interact
+ *   with the app underneath.
+ * - For blocked apps, the ONLY button is "I accept I failed today", which logs the failure
+ *   and sends the user straight back to the Home screen (no snooze / no ignore).
  */
 class OverlayBlockerManager(
     private val context: Context,
@@ -34,12 +41,16 @@ class OverlayBlockerManager(
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+    private val clockFormatter = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
 
     @Volatile
     private var overlayContainer: InterceptFrameLayout? = null
 
     @Volatile
     private var currentlyBlockedPackage: String? = null
+
+    private var cachedPhotoKey: String? = null
+    private var cachedPhotoBitmap: Bitmap? = null
 
     fun isShowing(): Boolean = overlayContainer != null
 
@@ -48,7 +59,8 @@ class OverlayBlockerManager(
     fun showBlock(
         packageName: String,
         decision: BlockDecision.Blocked,
-        protectionConfig: ProtectionConfig
+        protectionConfig: ProtectionConfig,
+        onAcceptFailure: (() -> Unit)? = null
     ) {
         mainHandler.post {
             if (!Settings.canDrawOverlays(context)) {
@@ -59,15 +71,16 @@ class OverlayBlockerManager(
             currentlyBlockedPackage = packageName
             val existing = overlayContainer
             if (existing != null) {
-                bindOverlayContent(existing, packageName, decision, protectionConfig)
+                bindOverlayContent(existing, packageName, decision, protectionConfig, onAcceptFailure)
                 return@post
             }
 
             val wrapper = InterceptFrameLayout(context) {
-                leaveBlockedApp()
+                // Pressing Back never reveals the blocked app; exit cleanly to Home.
+                leaveToHomeOnly()
             }
             LayoutInflater.from(context).inflate(R.layout.overlay_blocker, wrapper, true)
-            bindOverlayContent(wrapper, packageName, decision, protectionConfig)
+            bindOverlayContent(wrapper, packageName, decision, protectionConfig, onAcceptFailure)
 
             val params = WindowManager.LayoutParams(
                 WindowManager.LayoutParams.MATCH_PARENT,
@@ -105,47 +118,110 @@ class OverlayBlockerManager(
         root: View,
         packageName: String,
         decision: BlockDecision.Blocked,
-        protectionConfig: ProtectionConfig
+        protectionConfig: ProtectionConfig,
+        onAcceptFailure: (() -> Unit)?
     ) {
-        val iconView = root.findViewById<ImageView>(R.id.overlay_app_icon)
+        val clockView = root.findViewById<TextView>(R.id.overlay_clock)
         val badgeView = root.findViewById<TextView>(R.id.overlay_badge)
-        val headlineView = root.findViewById<TextView>(R.id.overlay_headline)
+        val bgPhotoView = root.findViewById<ImageView>(R.id.overlay_bg_photo)
+        val customPhotoView = root.findViewById<ImageView>(R.id.overlay_custom_photo)
+        val iconView = root.findViewById<ImageView>(R.id.overlay_app_icon)
+        val customMessageView = root.findViewById<TextView>(R.id.overlay_custom_message)
         val appNameView = root.findViewById<TextView>(R.id.overlay_app_name)
+        val headlineView = root.findViewById<TextView>(R.id.overlay_headline)
         val reasonView = root.findViewById<TextView>(R.id.overlay_reason)
         val unlockView = root.findViewById<TextView>(R.id.overlay_unlock_info)
-        val reminderView = root.findViewById<TextView>(R.id.overlay_reminder)
-        val leaveButton = root.findViewById<Button>(R.id.overlay_leave_button)
+        val failureNoteView = root.findViewById<TextView>(R.id.overlay_failure_note)
+        val actionButton = root.findViewById<Button>(R.id.overlay_leave_button)
         val footerView = root.findViewById<TextView>(R.id.overlay_protection_footer)
 
-        if (decision.isTamperShield) {
-            iconView.setImageResource(R.drawable.ic_shield)
-            badgeView.text = "TAMPER SHIELD ACTIVE"
-            appNameView.text = "Protected Settings"
-            reminderView.text = "Settings access is locked while Tamper Guard is enabled. " +
-                "Unlock from Distracted using your accountability method."
+        clockView.text = LocalTime.now().format(clockFormatter)
+
+        val photoBitmap = loadPhotoIfAvailable(protectionConfig.customBlockPhotoPath)
+        if (!decision.isTamperShield && photoBitmap != null) {
+            bgPhotoView.setImageBitmap(photoBitmap)
+            bgPhotoView.visibility = View.VISIBLE
+            customPhotoView.setImageBitmap(photoBitmap)
+            customPhotoView.visibility = View.VISIBLE
+            iconView.visibility = View.GONE
         } else {
-            val appIcon = appsProvider.getAppIcon(packageName)
-            if (appIcon != null) {
-                iconView.setImageDrawable(appIcon)
-            } else {
+            bgPhotoView.visibility = View.GONE
+            customPhotoView.visibility = View.GONE
+            iconView.visibility = View.VISIBLE
+            if (decision.isTamperShield) {
                 iconView.setImageResource(R.drawable.ic_shield)
+            } else {
+                val appIcon = appsProvider.getAppIcon(packageName)
+                if (appIcon != null) {
+                    iconView.setImageDrawable(appIcon)
+                } else {
+                    iconView.setImageResource(R.drawable.ic_shield)
+                }
             }
-            badgeView.text = "BLOCKED BY DISTRACTED"
+        }
+
+        if (decision.isTamperShield) {
+            badgeView.text = "TAMPER SHIELD ACTIVE"
+            appNameView.text = "Protected Android Setting"
+            customMessageView.text = "You cannot force-stop or weaken Distracted while protection is locked."
+            failureNoteView.text = "Unlock temporarily inside Distracted using your partner PIN or waiting period."
+            actionButton.text = context.getString(R.string.overlay_return_home)
+            actionButton.setOnClickListener {
+                leaveToHomeOnly()
+            }
+        } else {
+            badgeView.text = "LOCKED BY DISTRACTED"
             appNameView.text = appsProvider.getAppLabel(packageName)
-            reminderView.text = "Past-you set this rule while clear-headed. No 5-minute extensions."
+            customMessageView.text = protectionConfig.customBlockMessage.ifBlank {
+                "Past-you set this lock while clear-headed. Put the phone down."
+            }
+            failureNoteView.text =
+                "No snooze. Tapping below logs this attempt in your failure log and closes the app."
+            actionButton.text = context.getString(R.string.overlay_accept_failure)
+            actionButton.setOnClickListener {
+                onAcceptFailure?.invoke()
+                leaveToHomeOnly()
+            }
         }
 
         headlineView.text = decision.headline
         reasonView.text = decision.reason
         unlockView.text = decision.unlockInfo
         footerView.text = "Protected by: ${protectionConfig.summaryLabel()}"
-
-        leaveButton.setOnClickListener {
-            leaveBlockedApp()
-        }
     }
 
-    private fun leaveBlockedApp() {
+    private fun loadPhotoIfAvailable(path: String?): Bitmap? {
+        if (path.isNullOrBlank()) return null
+        val file = File(path)
+        if (!file.exists() || !file.canRead()) return null
+        val key = "${file.absolutePath}:${file.lastModified()}"
+        if (cachedPhotoKey == key && cachedPhotoBitmap != null) {
+            return cachedPhotoBitmap
+        }
+        val decoded = decodeSampledBitmap(file, maxDimension = 1080) ?: return null
+        cachedPhotoKey = key
+        cachedPhotoBitmap = decoded
+        return decoded
+    }
+
+    private fun decodeSampledBitmap(file: File, maxDimension: Int): Bitmap? {
+        return runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            val width = bounds.outWidth
+            val height = bounds.outHeight
+            if (width <= 0 || height <= 0) return null
+
+            var sampleSize = 1
+            while (width / sampleSize > maxDimension || height / sampleSize > maxDimension) {
+                sampleSize *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            BitmapFactory.decodeFile(file.absolutePath, decodeOpts)
+        }.getOrNull()
+    }
+
+    private fun leaveToHomeOnly() {
         val sentHomeViaAccessibility = BlockerAccessibilityService.performHomeAction()
         if (!sentHomeViaAccessibility) {
             val homeIntent = Intent(Intent.ACTION_MAIN).apply {
@@ -154,7 +230,6 @@ class OverlayBlockerManager(
             }
             runCatching { context.startActivity(homeIntent) }
         }
-        // Delay dismissal slightly so the underlying app is never visible during transition home.
         mainHandler.postDelayed({ dismiss() }, 180L)
     }
 
@@ -167,18 +242,18 @@ class OverlayBlockerManager(
             context = context,
             packageName = packageName,
             appName = if (decision.isTamperShield) "Protected Settings" else appsProvider.getAppLabel(packageName),
+            ruleName = decision.rule.name,
             headline = decision.headline,
             reason = decision.reason,
             unlockInfo = decision.unlockInfo,
+            customMessage = protectionConfig.customBlockMessage,
+            customPhotoPath = protectionConfig.customBlockPhotoPath,
+            isTamperShield = decision.isTamperShield,
             protectionFooter = "Protected by: ${protectionConfig.summaryLabel()}"
         )
         runCatching { context.startActivity(intent) }
     }
 
-    /**
-     * FrameLayout wrapper that intercepts hardware/gesture Back events so the overlay
-     * cannot be dismissed back into the restricted app.
-     */
     private class InterceptFrameLayout(
         context: Context,
         private val onBackAttempt: () -> Unit

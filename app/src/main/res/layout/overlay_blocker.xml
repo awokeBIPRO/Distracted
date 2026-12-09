@@ -3,127 +3,188 @@
     android:id="@+id/overlay_root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#090B10"
+    android:background="#07090E"
     android:clickable="true"
     android:focusable="true"
     android:focusableInTouchMode="true">
 
-    <LinearLayout
+    <!-- Optional full-bleed dimmed background photo (lock-screen style) -->
+    <ImageView
+        android:id="@+id/overlay_bg_photo"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:gravity="center"
-        android:orientation="vertical"
-        android:paddingStart="28dp"
-        android:paddingTop="48dp"
-        android:paddingEnd="28dp"
-        android:paddingBottom="40dp">
+        android:alpha="0.22"
+        android:contentDescription="@null"
+        android:scaleType="centerCrop"
+        android:visibility="gone" />
 
-        <ImageView
-            android:id="@+id/overlay_app_icon"
-            android:layout_width="76dp"
-            android:layout_height="76dp"
-            android:contentDescription="@string/app_name"
-            android:src="@drawable/ic_shield" />
+    <!-- Dark scrim ensuring crisp readability over any photo -->
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#C007090E" />
 
-        <TextView
-            android:id="@+id/overlay_badge"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="20dp"
-            android:background="@drawable/bg_overlay_pill"
-            android:letterSpacing="0.08"
-            android:paddingStart="14dp"
-            android:paddingTop="6dp"
-            android:paddingEnd="14dp"
-            android:paddingBottom="6dp"
-            android:text="BLOCKED BY DISTRACTED"
-            android:textColor="#FCA5A5"
-            android:textSize="11sp"
-            android:textStyle="bold" />
-
-        <TextView
-            android:id="@+id/overlay_headline"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="20dp"
-            android:gravity="center"
-            android:text="@string/overlay_title_blocked"
-            android:textColor="#F8FAFC"
-            android:textSize="30sp"
-            android:textStyle="bold" />
-
-        <TextView
-            android:id="@+id/overlay_app_name"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:gravity="center"
-            android:text="Instagram"
-            android:textColor="#94A3B8"
-            android:textSize="18sp"
-            android:textStyle="bold" />
+    <ScrollView
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:fillViewport="true">
 
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="24dp"
-            android:background="@drawable/bg_overlay_pill"
+            android:gravity="center"
             android:orientation="vertical"
-            android:padding="20dp">
+            android:paddingStart="24dp"
+            android:paddingTop="44dp"
+            android:paddingEnd="24dp"
+            android:paddingBottom="36dp">
+
+            <!-- Lock-screen clock & status header -->
+            <TextView
+                android:id="@+id/overlay_clock"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:letterSpacing="0.02"
+                android:text="1:04 AM"
+                android:textColor="#F8FAFC"
+                android:textSize="40sp"
+                android:textStyle="bold" />
 
             <TextView
-                android:id="@+id/overlay_reason"
+                android:id="@+id/overlay_badge"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:background="@drawable/bg_overlay_pill"
+                android:letterSpacing="0.08"
+                android:paddingStart="14dp"
+                android:paddingTop="6dp"
+                android:paddingEnd="14dp"
+                android:paddingBottom="6dp"
+                android:text="LOCKED BY DISTRACTED"
+                android:textColor="#FCA5A5"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+
+            <!-- Partner-chosen photo (when configured) -->
+            <ImageView
+                android:id="@+id/overlay_custom_photo"
+                android:layout_width="match_parent"
+                android:layout_height="200dp"
+                android:layout_marginTop="20dp"
+                android:background="@drawable/bg_overlay_pill"
+                android:clipToOutline="true"
+                android:contentDescription="@string/app_name"
+                android:scaleType="centerCrop"
+                android:visibility="gone" />
+
+            <!-- App icon shown when no custom photo is configured -->
+            <ImageView
+                android:id="@+id/overlay_app_icon"
+                android:layout_width="72dp"
+                android:layout_height="72dp"
+                android:layout_marginTop="20dp"
+                android:contentDescription="@string/app_name"
+                android:src="@drawable/ic_shield" />
+
+            <!-- Partner-chosen personal message -->
+            <TextView
+                android:id="@+id/overlay_custom_message"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:layout_marginTop="18dp"
                 android:gravity="center"
                 android:lineSpacingExtra="4dp"
-                android:text="Daily limit reached."
-                android:textColor="#E2E8F0"
-                android:textSize="15sp" />
+                android:text="You set this lock while clear-headed. Put the phone down."
+                android:textColor="#F8FAFC"
+                android:textSize="21sp"
+                android:textStyle="bold" />
 
-            <TextView
-                android:id="@+id/overlay_unlock_info"
+            <!-- Blocked app & exact reason card -->
+            <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
+                android:layout_marginTop="18dp"
+                android:background="@drawable/bg_overlay_pill"
+                android:orientation="vertical"
+                android:padding="18dp">
+
+                <TextView
+                    android:id="@+id/overlay_app_name"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center"
+                    android:text="Instagram"
+                    android:textColor="#F8FAFC"
+                    android:textSize="16sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/overlay_headline"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:gravity="center"
+                    android:text="@string/overlay_title_blocked"
+                    android:textColor="#FCA5A5"
+                    android:textSize="14sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/overlay_reason"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:gravity="center"
+                    android:lineSpacingExtra="3dp"
+                    android:text="Daily limit reached."
+                    android:textColor="#CBD5E1"
+                    android:textSize="14sp" />
+
+                <TextView
+                    android:id="@+id/overlay_unlock_info"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:gravity="center"
+                    android:text="Resets tomorrow at 12:00 AM"
+                    android:textColor="#94A3B8"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/overlay_failure_note"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
                 android:gravity="center"
-                android:text="Available tomorrow at 12:00 AM"
-                android:textColor="#94A3B8"
-                android:textSize="13sp" />
+                android:text="No snooze. Tapping below logs this attempt in your failure log and closes the app."
+                android:textColor="#64748B"
+                android:textSize="12sp" />
+
+            <!-- The ONLY action button: logs failure & returns home -->
+            <Button
+                android:id="@+id/overlay_leave_button"
+                android:layout_width="match_parent"
+                android:layout_height="56dp"
+                android:layout_marginTop="20dp"
+                android:background="@drawable/bg_overlay_button"
+                android:stateListAnimator="@null"
+                android:text="@string/overlay_accept_failure"
+                android:textAllCaps="false"
+                android:textColor="#FFFFFF"
+                android:textSize="16sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/overlay_protection_footer"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:gravity="center"
+                android:text="Protected by 24h waiting period"
+                android:textColor="#475569"
+                android:textSize="12sp" />
         </LinearLayout>
-
-        <TextView
-            android:id="@+id/overlay_reminder"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="20dp"
-            android:gravity="center"
-            android:lineSpacingExtra="3dp"
-            android:text="Past-you set this rule while clear-headed. No 5-minute extensions."
-            android:textColor="#64748B"
-            android:textSize="13sp" />
-
-        <Button
-            android:id="@+id/overlay_leave_button"
-            android:layout_width="match_parent"
-            android:layout_height="56dp"
-            android:layout_marginTop="32dp"
-            android:background="@drawable/bg_overlay_button"
-            android:stateListAnimator="@null"
-            android:text="@string/overlay_leave_app"
-            android:textAllCaps="false"
-            android:textColor="#FFFFFF"
-            android:textSize="16sp"
-            android:textStyle="bold" />
-
-        <TextView
-            android:id="@+id/overlay_protection_footer"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:gravity="center"
-            android:text="Protected by 24h waiting period"
-            android:textColor="#475569"
-            android:textSize="12sp" />
-    </LinearLayout>
+    </ScrollView>
 </FrameLayout>
