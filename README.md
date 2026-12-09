@@ -20,9 +20,8 @@ A tamper-resistant Android app blocker built for when willpower disappears at 1 
 
 Every APK (debug and release) and unit test suite is built automatically in GitHub Actions via [`.github/workflows/build-apk.yml`](.github/workflows/build-apk.yml):
 
-1. Push to `main`, open a PR, or trigger **Actions → Build & Test Android APK → Run workflow**.
-2. Download `Distracted-debug-apk` or `Distracted-release-apk` from the workflow run's **Artifacts** section.
-3. Pushing a tag like `v1.0.0` publishes both APKs directly to a GitHub Release.
+1. Push to `main`, push a `v*` tag, or trigger **Actions → Build & Test Android APK → Run workflow**.
+2. Download `Distracted-release.apk` or `Distracted-debug.apk` directly from the repository's **Releases** page (published automatically on every build) or from the workflow run's **Artifacts** section.
 
 ### Persistent APK Signing
 
