@@ -44,38 +44,26 @@ jobs:
       - name: Run unit tests
         run: gradle testDebugUnitTest --stacktrace
 
-      - name: Build Debug APK
-        if: ${{ inputs.build_type != 'release' }}
-        run: gradle assembleDebug --stacktrace
-
-      - name: Prepare Release Keystore
-        if: ${{ inputs.build_type != 'debug' }}
+      - name: Prepare Persistent Signing Keystore
         env:
           SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
           SIGNING_KEYSTORE_PASSWORD: ${{ secrets.SIGNING_KEYSTORE_PASSWORD }}
           SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
           SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
         run: |
-          if [ -n "$SIGNING_KEYSTORE_BASE64" ]; then
-            echo "$SIGNING_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
-            echo "KEYSTORE_FILE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
-            echo "KEYSTORE_PASSWORD=$SIGNING_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
-            echo "KEY_ALIAS=$SIGNING_KEY_ALIAS" >> "$GITHUB_ENV"
-            echo "KEY_PASSWORD=$SIGNING_KEY_PASSWORD" >> "$GITHUB_ENV"
-          else
-            # Generate an ephemeral signing key so CI release APKs are directly installable on devices
-            keytool -genkeypair -v \
-              -keystore "$RUNNER_TEMP/ci-release.keystore" \
-              -storepass "distracted-ci-pass" \
-              -alias "distracted-ci" \
-              -keypass "distracted-ci-pass" \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=Distracted CI, O=Distracted, C=US"
-            echo "KEYSTORE_FILE=$RUNNER_TEMP/ci-release.keystore" >> "$GITHUB_ENV"
-            echo "KEYSTORE_PASSWORD=distracted-ci-pass" >> "$GITHUB_ENV"
-            echo "KEY_ALIAS=distracted-ci" >> "$GITHUB_ENV"
-            echo "KEY_PASSWORD=distracted-ci-pass" >> "$GITHUB_ENV"
+          if [ -z "$SIGNING_KEYSTORE_BASE64" ] || [ -z "$SIGNING_KEYSTORE_PASSWORD" ] || [ -z "$SIGNING_KEY_ALIAS" ] || [ -z "$SIGNING_KEY_PASSWORD" ]; then
+            echo "::error::Missing required signing secrets (SIGNING_KEYSTORE_BASE64, SIGNING_KEYSTORE_PASSWORD, SIGNING_KEY_ALIAS, SIGNING_KEY_PASSWORD)."
+            exit 1
           fi
+          echo "$SIGNING_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/signing.keystore"
+          echo "KEYSTORE_FILE=$RUNNER_TEMP/signing.keystore" >> "$GITHUB_ENV"
+          echo "KEYSTORE_PASSWORD=$SIGNING_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+          echo "KEY_ALIAS=$SIGNING_KEY_ALIAS" >> "$GITHUB_ENV"
+          echo "KEY_PASSWORD=$SIGNING_KEY_PASSWORD" >> "$GITHUB_ENV"
+
+      - name: Build Debug APK
+        if: ${{ inputs.build_type != 'release' }}
+        run: gradle assembleDebug --stacktrace
 
       - name: Build Release APK
         if: ${{ inputs.build_type != 'debug' }}

@@ -24,7 +24,7 @@ android {
     }
 
     signingConfigs {
-        create("release") {
+        create("shared") {
             val keystorePath = System.getenv("KEYSTORE_FILE")
             if (!keystorePath.isNullOrBlank() && file(keystorePath).exists()) {
                 storeFile = file(keystorePath)
@@ -36,9 +36,13 @@ android {
     }
 
     buildTypes {
+        val sharedSigning = signingConfigs.getByName("shared")
         debug {
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
+            if (sharedSigning.storeFile != null) {
+                signingConfig = sharedSigning
+            }
         }
         release {
             isMinifyEnabled = true
@@ -47,9 +51,8 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            val releaseSigning = signingConfigs.getByName("release")
-            if (releaseSigning.storeFile != null) {
-                signingConfig = releaseSigning
+            if (sharedSigning.storeFile != null) {
+                signingConfig = sharedSigning
             }
         }
     }

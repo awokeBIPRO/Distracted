@@ -24,11 +24,11 @@ Every APK (debug and release) and unit test suite is built automatically in GitH
 2. Download `Distracted-debug-apk` or `Distracted-release-apk` from the workflow run's **Artifacts** section.
 3. Pushing a tag like `v1.0.0` publishes both APKs directly to a GitHub Release.
 
-### Optional Production Release Signing
+### Persistent APK Signing
 
-By default, CI signs release APKs with an ephemeral key so they can be sideloaded immediately for testing. For persistent production signing across updates, add these GitHub repository secrets:
+Every Debug and Release APK built in GitHub Actions is signed with the same persistent keystore stored in GitHub Actions repository secrets so updates install smoothly over prior builds:
 
-- `SIGNING_KEYSTORE_BASE64` — base64-encoded `.jks`/`.keystore` file
+- `SIGNING_KEYSTORE_BASE64` — base64-encoded PKCS12 keystore
 - `SIGNING_KEYSTORE_PASSWORD`
 - `SIGNING_KEY_ALIAS`
 - `SIGNING_KEY_PASSWORD`
