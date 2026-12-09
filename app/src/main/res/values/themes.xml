@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Distracted" parent="android:Theme.Material.NoActionBar">
+        <item name="android:statusBarColor">#0B0E14</item>
+        <item name="android:navigationBarColor">#0B0E14</item>
+        <item name="android:windowBackground">#0B0E14</item>
+    </style>
+
+    <style name="Theme.Distracted.Blocker" parent="android:Theme.Material.NoActionBar">
+        <item name="android:statusBarColor">#090B10</item>
+        <item name="android:navigationBarColor">#090B10</item>
+        <item name="android:windowBackground">#090B10</item>
+        <item name="android:windowFullscreen">false</item>
+    </style>
+</resources>

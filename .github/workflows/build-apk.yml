@@ -1,0 +1,126 @@
+name: Build & Test Android APK
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+    inputs:
+      build_type:
+        description: 'Build variant to produce'
+        required: true
+        default: 'both'
+        type: choice
+        options:
+          - both
+          - debug
+          - release
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Test & Build APKs
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Run unit tests
+        run: gradle testDebugUnitTest --stacktrace
+
+      - name: Build Debug APK
+        if: ${{ inputs.build_type != 'release' }}
+        run: gradle assembleDebug --stacktrace
+
+      - name: Prepare Release Keystore
+        if: ${{ inputs.build_type != 'debug' }}
+        env:
+          SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+          SIGNING_KEYSTORE_PASSWORD: ${{ secrets.SIGNING_KEYSTORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: |
+          if [ -n "$SIGNING_KEYSTORE_BASE64" ]; then
+            echo "$SIGNING_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+            echo "KEYSTORE_FILE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+            echo "KEYSTORE_PASSWORD=$SIGNING_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=$SIGNING_KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$SIGNING_KEY_PASSWORD" >> "$GITHUB_ENV"
+          else
+            # Generate an ephemeral signing key so CI release APKs are directly installable on devices
+            keytool -genkeypair -v \
+              -keystore "$RUNNER_TEMP/ci-release.keystore" \
+              -storepass "distracted-ci-pass" \
+              -alias "distracted-ci" \
+              -keypass "distracted-ci-pass" \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Distracted CI, O=Distracted, C=US"
+            echo "KEYSTORE_FILE=$RUNNER_TEMP/ci-release.keystore" >> "$GITHUB_ENV"
+            echo "KEYSTORE_PASSWORD=distracted-ci-pass" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=distracted-ci" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=distracted-ci-pass" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build Release APK
+        if: ${{ inputs.build_type != 'debug' }}
+        run: gradle assembleRelease --stacktrace
+
+      - name: Rename APK outputs
+        run: |
+          mkdir -p dist
+          if [ -f app/build/outputs/apk/debug/app-debug.apk ]; then
+            cp app/build/outputs/apk/debug/app-debug.apk dist/Distracted-debug.apk
+          fi
+          if [ -f app/build/outputs/apk/release/app-release.apk ]; then
+            cp app/build/outputs/apk/release/app-release.apk dist/Distracted-release.apk
+          fi
+          ls -lh dist/
+
+      - name: Upload Debug APK artifact
+        if: ${{ inputs.build_type != 'release' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: Distracted-debug-apk
+          path: dist/Distracted-debug.apk
+          retention-days: 30
+
+      - name: Upload Release APK artifact
+        if: ${{ inputs.build_type != 'debug' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: Distracted-release-apk
+          path: dist/Distracted-release.apk
+          retention-days: 30
+
+      - name: Upload Unit Test Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-report
+          path: app/build/reports/tests/testDebugUnitTest/
+          if-no-files-found: ignore
+
+      - name: Publish GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/Distracted-release.apk
+            dist/Distracted-debug.apk
+          generate_release_notes: true
