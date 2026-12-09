@@ -129,8 +129,7 @@ class UsageTracker(
 
             else -> {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
-                    (eventType == UsageEvents.Event.ACTIVITY_STOPPED ||
-                        eventType == UsageEvents.Event.ACTIVITY_DESTROYED)
+                    eventType == UsageEvents.Event.ACTIVITY_STOPPED
                 ) {
                     RawUsageEvent.EventType.FOREGROUND_END
                 } else {
